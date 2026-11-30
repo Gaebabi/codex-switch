@@ -41,17 +41,21 @@ Responses互換のプロバイダーを登録すると、Windowsの**標準Codex
 
 ## ダウンロード
 
+[**最新安定版をダウンロード**](https://github.com/Gaebabi/codex-switch/releases/latest)
+
+**Assets** からお使いの OS とアーキテクチャに合うパッケージを選んでください。同じページにリリースノートがあり、`SHA256SUMS.txt` でチェックサムを確認できます。
+
 | プラットフォーム | アーキテクチャ | パッケージ |
 | --- | --- | --- |
-| Windows | x64 | [ZIP](https://github.com/Gaebabi/codex-switch/releases/download/v1.45.8/CodexSwitch-v1.45.8-win-x64.zip) |
-| macOS 15+ | Apple Silicon | [ZIP](https://github.com/Gaebabi/codex-switch/releases/download/v1.45.8/CodexSwitch-v1.45.8-osx-arm64.zip) |
-| macOS 15+ | Intel | [ZIP](https://github.com/Gaebabi/codex-switch/releases/download/v1.45.8/CodexSwitch-v1.45.8-osx-x64.zip) |
-| Linux プレビュー | x64 | [DEB](https://github.com/Gaebabi/codex-switch/releases/download/v1.45.8/CodexSwitch-v1.45.8-preview-linux-x64.deb) · [RPM](https://github.com/Gaebabi/codex-switch/releases/download/v1.45.8/CodexSwitch-v1.45.8-preview-linux-x64.rpm) · [tar.gz](https://github.com/Gaebabi/codex-switch/releases/download/v1.45.8/CodexSwitch-v1.45.8-preview-linux-x64.tar.gz) |
-| Linux プレビュー | arm64 | [DEB](https://github.com/Gaebabi/codex-switch/releases/download/v1.45.8/CodexSwitch-v1.45.8-preview-linux-arm64.deb) · [RPM](https://github.com/Gaebabi/codex-switch/releases/download/v1.45.8/CodexSwitch-v1.45.8-preview-linux-arm64.rpm) · [tar.gz](https://github.com/Gaebabi/codex-switch/releases/download/v1.45.8/CodexSwitch-v1.45.8-preview-linux-arm64.tar.gz) |
+| Windows | x64 | ZIP |
+| macOS 15+ | Apple Silicon | ZIP |
+| macOS 15+ | Intel | ZIP |
+| Linux プレビュー | x64 | DEB · RPM · tar.gz |
+| Linux プレビュー | arm64 | DEB · RPM · tar.gz |
 
 .NETランタイムを同梱しています。展開したフォルダー／アプリバンドル全体を保持してください。
 
-[リリースノート・SHA256](https://github.com/Gaebabi/codex-switch/releases/tag/v1.45.8) · [Macの初回起動](MACOS.md) · [Linuxの要件とターミナル操作](development/LINUX_PACKAGES.md). Windows/Linuxは未署名、Macはアドホック署名でAppleの公証はありません。
+[Macの初回起動](MACOS.md) · [Linuxの要件とターミナル操作](development/LINUX_PACKAGES.md). Windows/Linuxは未署名、Macはアドホック署名でAppleの公証はありません。
 
 ## 使い始める
 
