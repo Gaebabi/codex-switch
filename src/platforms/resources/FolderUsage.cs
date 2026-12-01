@@ -52,6 +52,14 @@ internal static partial class FolderUsage
         result.Add(new("folders.other", remaining, null)); result.Add(new("folders.free", free, null));
         return result.ToArray();
     }
+    internal static FolderReading MeasureFolder(string path, CancellationToken cancellation)
+    {
+        var root = Path.GetPathRoot(Path.GetFullPath(path))!;
+        var folders = Validate(root, new[] { new FolderPreference { Path = path } });
+        return Scan(new[] { new DrivePreference { Root = root, Folders = folders } }, cancellation,
+            cache: new(new FolderScanBudget()))[root][0];
+    }
+
     public static Dictionary<string, FolderReading[]> Scan(DrivePreference[] preferences, CancellationToken cancellation, Action<string, FolderReading>? measured = null, Cache? cache = null, Action<string, bool>? activity = null)
     {
         cache ??= new();

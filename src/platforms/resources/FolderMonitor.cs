@@ -272,8 +272,14 @@ internal sealed class FolderMonitor : IAsyncDisposable
                         lock (_sync) { _measuringRoot = null; _scan = null; scan.Dispose(); }
                         Changed?.Invoke();
                     }
-                    var signaled = await _changed.WaitAsync(continueWork ? TimeSpan.FromMilliseconds(250) : TimeSpan.FromSeconds(60), _stop.Token);
-                    retry = !signaled && !continueWork;
+                    if (continueWork)
+                    {
+                        retry = false;
+                        await Task.Yield();
+                        continue;
+                    }
+                    var signaled = await _changed.WaitAsync(TimeSpan.FromSeconds(60), _stop.Token);
+                    retry = !signaled;
                     if (signaled) await Task.Delay(TimeSpan.FromSeconds(2), _stop.Token);
                 }
                 catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)

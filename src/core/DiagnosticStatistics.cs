@@ -16,9 +16,12 @@ internal sealed record DiagnosticTool(double StartMs, double EndMs, string Name,
 internal sealed record DiagnosticTurn(string Key, string Thread, string Id, DateTimeOffset Started, double ElapsedMs, DiagnosticShares Shares,
     IReadOnlyList<DiagnosticInterval> Timeline, IReadOnlyList<DiagnosticTool> Tools, double? FirstTextMs, IReadOnlyList<DiagnosticInterval> FirstTextWindows,
     bool Running, bool Partial, string Status, string? Model, string? Tier, string? Effort, string? ReturnedModel, string? ReturnedTier,
-    int Calls, int Errors, long Input, long Output, long Cached, long? TotalTokens, IReadOnlyList<DiagnosticLlmTiming> Llm)
+    int Calls, int Errors, long? Input, long? Output, long? Cached, long? TotalTokens, IReadOnlyList<DiagnosticLlmTiming> Llm)
 {
     internal double LiveRemainingMs { get; init; }
+    internal string? WireEffort { get; init; }
+    internal double? AverageOutputTps(double elapsedMs) =>
+        Output is long tokens && elapsedMs > 0 ? tokens * 1000d / elapsedMs : null;
 }
 internal sealed record DiagnosticChat(string Id, IReadOnlyList<DiagnosticTurn> Turns, DiagnosticShares Shares);
 
@@ -30,10 +33,9 @@ internal sealed class DiagnosticStatistics
         internal readonly string Source = source;
         internal double Start = start, Last = start; internal double? End;
         internal bool SawStart, Partial;
-        internal string? Model, Tier, Effort, ReturnedModel, ReturnedTier;
+        internal string? Model, Tier, Effort, WireEffort, ReturnedModel, ReturnedTier;
         internal int Calls, Errors;
-        internal long Input, Output, Cached;
-        internal long? TotalTokens;
+        internal long? Input, Output, Cached, TotalTokens;
         internal readonly List<Span> Spans = new();
         internal readonly Dictionary<string, Tool> Tools = new();
         internal readonly List<DiagnosticLlmTiming> Llm = new();
@@ -66,6 +68,8 @@ internal sealed class DiagnosticStatistics
     private static long? TokenCount(JsonElement v, string key) =>
         v.ValueKind == JsonValueKind.Object && v.TryGetProperty(key, out var p) &&
         p.ValueKind == JsonValueKind.Number && p.TryGetInt64(out var count) && count >= 0 ? count : null;
+    private static long? AddTokenCount(long? previous, long? observed) =>
+        observed is long count ? previous.GetValueOrDefault() + count : previous;
     private static JsonElement Object(JsonElement v, string key) => v.ValueKind == JsonValueKind.Object && v.TryGetProperty(key, out var p) && p.ValueKind == JsonValueKind.Object ? p : default;
     private static double UtcMs(DateTimeOffset time) => (time.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) / 10000d;
     private string ActiveKey(string source, string thread) => source + ":" + thread;
@@ -150,7 +154,7 @@ internal sealed class DiagnosticStatistics
                 {
                     owner.Model = Text(data, "model") ?? owner.Model;
                     owner.Tier = Text(data, "serviceTier") ?? owner.Tier;
-                    owner.Effort = Text(data, "effort") ?? owner.Effort;
+                    owner.WireEffort = Text(data, "effort") ?? owner.WireEffort;
                 }
                 if (type == "response.completed" && kind is ("response_metadata" or "partial_metadata"))
                 {
@@ -205,11 +209,10 @@ internal sealed class DiagnosticStatistics
             var last = Object(data, "last");
             var input = TokenCount(last, "inputTokens");
             var output = TokenCount(last, "outputTokens");
-            current.Input += input ?? 0;
-            current.Output += output ?? 0;
-            current.Cached += TokenCount(last, "cachedInputTokens") ?? 0;
-            var requestTotal = TokenCount(last, "totalTokens") ?? (input + output);
-            if (requestTotal.HasValue) current.TotalTokens = (current.TotalTokens ?? 0) + requestTotal.Value;
+            current.Input = AddTokenCount(current.Input, input);
+            current.Output = AddTokenCount(current.Output, output);
+            current.Cached = AddTokenCount(current.Cached, TokenCount(last, "cachedInputTokens"));
+            current.TotalTokens = AddTokenCount(current.TotalTokens, TokenCount(last, "totalTokens") ?? (input + output));
             var missing = current.Llm.Where(c => c.End.HasValue && !c.OutputTokens.HasValue && !c.Ambiguous).ToArray();
             if (missing.Length == 1) { missing[0].OutputTokens = output; missing[0].ReasoningTokens = TokenCount(last, "reasoningOutputTokens"); }
             foreach (var request in _requests.Values.Where(r => r.TurnKey == current.Key && r.Active > 0)) CloseRequest(request, current, time, true);
@@ -330,8 +333,8 @@ internal sealed class DiagnosticStatistics
                 windows.Where(window => window.EndMs > window.StartMs).OrderBy(window => window.StartMs).ToArray(),
                 live, turn.Partial || !turn.SawStart || turn.Status == "captureEnded" || turn.End == null && !live,
                 turn.End == null && !live ? "captureEnded" : turn.Status,
-                turn.Model, turn.Tier, turn.Effort, turn.ReturnedModel, turn.ReturnedTier, turn.Calls, turn.Errors, turn.Input, turn.Output, turn.Cached, turn.TotalTokens, turn.Llm.Select(c => c.Snapshot()).ToArray())
-                { LiveRemainingMs = live ? Math.Max(0, 5000 - (UtcMs(now) - sourceSeen)) : 0 });
+                turn.Model, turn.Tier, turn.Effort ?? turn.WireEffort, turn.ReturnedModel, turn.ReturnedTier, turn.Calls, turn.Errors, turn.Input, turn.Output, turn.Cached, turn.TotalTokens, turn.Llm.Select(c => c.Snapshot()).ToArray())
+                { LiveRemainingMs = live ? Math.Max(0, 5000 - (UtcMs(now) - sourceSeen)) : 0, WireEffort = turn.WireEffort });
         }
         return result.GroupBy(t => t.Thread).Select(group => new DiagnosticChat(group.Key, group.OrderByDescending(t => t.Started).ToArray(), DiagnosticShares.Sum(group.Select(t => t.Shares)))).OrderByDescending(c => c.Turns[0].Started).ToArray();
     }

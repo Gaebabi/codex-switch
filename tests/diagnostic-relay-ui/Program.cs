@@ -28,7 +28,7 @@ internal static class Program
             var result = measured.Snapshot(DateTimeOffset.UtcNow).Select(chat => new { chat.Id, Turns = chat.Turns.Select(turn => new
             {
                 turn.Id, turn.ElapsedMs, turn.Calls, turn.Errors, turn.Input, turn.Output, turn.TotalTokens, turn.FirstTextMs, turn.Shares, turn.Tools,
-                turn.Model, turn.Effort, turn.Tier, turn.ReturnedModel, turn.ReturnedTier,
+                turn.Model, turn.Effort, turn.WireEffort, turn.Tier, turn.ReturnedModel, turn.ReturnedTier,
                 Timeline = turn.Timeline.Select(segment => new { segment.StartMs, segment.EndMs, Phase = segment.Phase.ToString() }),
                 Llm = turn.Llm.Select(call => new { call.Precise, call.Ambiguous, call.TtftMs, call.StreamTpsApprox, call.EndToEndTps, call.MaxGapMs, call.P95GapMs, call.Chunks, call.DeliveredTokens })
             }) });
@@ -40,6 +40,7 @@ internal static class Program
         {
             var checks = StatisticsContracts.Run(); Loc.SetLanguage("en");
             var nativeTitles = TitleContracts.Verify(root); checks += 2;
+            var workspaceSidebar = TitleContracts.VerifyWorkspaceSidebar(root); checks++;
             string? launcher = null;
             var native = Path.Combine(root, "codex.exe"); var relay = Path.Combine(root, "relay.exe"); File.WriteAllText(native, "fixture"); File.WriteAllText(relay, "fixture");
             var state = new RelayInstallation(Path.Combine(root, "state"), relay, () => launcher, v => launcher = v);
@@ -81,6 +82,40 @@ internal static class Program
                 throw new Exception("Cold loading waits on old captures ahead of recent turns."); checks++;
             feed.Read(CancellationToken.None).GetAwaiter().GetResult();
             if (feed.Loading || !feed.ReadySources.Contains(history)) throw new Exception("Incremental loading did not finish the backlog."); checks++;
+            var manyState = new RelayInstallation(Path.Combine(root, "many-relays"), relay, () => null, _ => { });
+            var manyDirectory = Path.GetDirectoryName(manyState.Events)!;
+            Directory.CreateDirectory(manyDirectory);
+            var heavy = Path.Combine(manyDirectory, "events-heavy.jsonl");
+            using (var backlog = File.Create(heavy)) backlog.SetLength(12 * 1024 * 1024);
+            var archive = Path.Combine(manyDirectory, "events-archive.jsonl");
+            File.WriteAllText(archive, Packet(0, "turn/started") + "\n");
+            File.SetLastWriteTimeUtc(archive, DateTime.UtcNow.AddHours(-1));
+            var activePaths = Enumerable.Range(0, 20).Select(index => Path.Combine(manyDirectory, $"events-active-{index:D2}.jsonl")).ToArray();
+            var manyEpoch = DateTimeOffset.UtcNow;
+            string MultiPacket(string path, bool done) => JsonSerializer.Serialize(new
+            {
+                at = manyEpoch.AddMilliseconds(done ? 500 : 0),
+                data = new { kind = "native_protocol", method = done ? "turn/completed" : "turn/started",
+                    thread = Path.GetFileNameWithoutExtension(path), turn = "turn", status = done ? "completed" : "inProgress" }
+            }) + "\n";
+            foreach (var path in activePaths)
+            {
+                File.WriteAllText(path, MultiPacket(path, false));
+                File.SetLastWriteTimeUtc(path, manyEpoch.UtcDateTime.AddSeconds(-1));
+            }
+            File.SetLastWriteTimeUtc(heavy, manyEpoch.UtcDateTime);
+            var manyStats = new DiagnosticStatistics();
+            var manyFeed = new DiagnosticEventFeed(manyState, manyStats);
+            if (!manyFeed.Read(CancellationToken.None).GetAwaiter().GetResult() || !manyFeed.Loading ||
+                activePaths.Any(path => !manyFeed.ReadySources.Contains(path)) || manyFeed.ReadySources.Contains(heavy) ||
+                manyFeed.ReadySources.Contains(archive) || manyStats.Snapshot(manyEpoch.AddSeconds(1), manyFeed.ReadySources).Count != 20)
+                throw new Exception("An active relay beyond the old limit was lost or blocked behind a large capture."); checks++;
+            var lastActive = activePaths[^1];
+            File.AppendAllText(lastActive, MultiPacket(lastActive, true));
+            if (!manyFeed.Read(CancellationToken.None).GetAwaiter().GetResult() || !manyFeed.Loading ||
+                manyStats.Snapshot(manyEpoch.AddSeconds(1), manyFeed.ReadySources)
+                    .Single(chat => chat.Id == Path.GetFileNameWithoutExtension(lastActive)).Turns.Single().Running)
+                throw new Exception("The viewer did not publish new records from a ready source while another was loading."); checks++;
             string Texts(DependencyObject node) => string.Join("\n", All(node).OfType<TextBlock>().Select(t => t.Text));
             if (window.Title != "Diagnostic Relay" || System.Text.RegularExpressions.Regex.IsMatch(Texts(window), "[가-힣]")) throw new Exception("English diagnostics contains fixed Korean text."); checks++;
             var sessions = All(window).OfType<ListBox>().Single(b => b.Name == "DiagnosticSessions");
@@ -105,10 +140,14 @@ internal static class Program
                 throw new Exception("Standard and Fast must show distinct bolts and preserve the recorded request and response tiers."); checks++;
             if (TurnControl(fastRow, "DiagnosticTurnModel") is not TextBlock { Text: "gpt-6.1-sol" } ||
                 TurnControl(fastRow, "DiagnosticTurnEffort") is not TextBlock { Text: "high" } ||
-                TurnControl(fastRow, "DiagnosticTurnTokens") is not TextBlock { Text: "120 tokens" } tokens ||
+                TurnControl(fastRow, "DiagnosticTurnTokens") is not TextBlock { Text: "120 tokens total" } tokens ||
+                TurnControl(fastRow, "DiagnosticTurnTokenBreakdown") is not TextBlock { Text: "In 100 · Out 20" } ||
                 !HoverContains(tokens, "100 in · 20 out · 80 cached") ||
-                TurnControl(turn, "DiagnosticTurnTokens") is not TextBlock { Text: "— tokens" })
-                throw new Exception("A turn must show its recorded model, reasoning and total without implying missing usage was zero."); checks++;
+                TurnControl(turn, "DiagnosticTurnTokens") is not TextBlock { Text: "— tokens total" } ||
+                TurnControl(turn, "DiagnosticTurnTokenBreakdown") is not TextBlock { Text: "In — · Out —" })
+                throw new Exception("A turn must show its recorded model, reasoning, input, output and total without implying missing usage was zero."); checks++;
+            if (TurnControl(fastRow, "DiagnosticTurnTiming") is not TextBlock { Text: "TTFT 1.0s · Avg TPS 2.0" })
+                throw new Exception("Turn TPS must use the observed output and the full elapsed turn."); checks++;
             if (!DiagnosticModelBadge.IsHuggingFace("https://router.huggingface.co/v1") ||
                 DiagnosticModelBadge.IsHuggingFace("https://huggingface.co.example.invalid/v1") ||
                 DiagnosticModelBadge.IsHuggingFace("https://example.invalid/huggingface.co"))
@@ -134,7 +173,11 @@ internal static class Program
             if (Bolts(ultraFast) is not [{ Fill: not null }, { Fill: not null } front] ||
                 Canvas.GetLeft(front) is not 4 || !HoverContains(ultraFast, "UltraFast"))
                 throw new Exception("UltraFast must show two overlapping filled bolts."); checks++;
-            if (turnSpinner.Visibility != Visibility.Visible || DockPanel.GetDock(turnSpinner) != Dock.Left || Texts(board).Contains("Running"))
+            if (TurnControl(board, "DiagnosticTurnEffort") is not TextBlock { Text: "Ultra", FontWeight: var weight } ultra ||
+                weight != FontWeights.SemiBold || !Equals(ultra.Foreground, Brushes.DarkViolet) || !HoverContains(ultra, "Effort sent to provider · xhigh"))
+                throw new Exception("Ultra reasoning is not distinct from the speed or provider wire effort."); checks++;
+            if (turnSpinner.Visibility != Visibility.Visible ||
+                Grid.GetColumn(turnSpinner) >= Grid.GetColumn(TurnControl(board, "DiagnosticTurnNumber")) || Texts(board).Contains("Running"))
                 throw new Exception("The running turn must show a leading spinner without inline status text."); checks++;
             var liveItem = (ListBoxItem)sessions.SelectedItem;
             var stoppedLabel = Texts((ListBoxItem)selected);
@@ -149,6 +192,73 @@ internal static class Program
             if (expiredLabel != Texts(liveItem) || turnSpinner.Visibility != Visibility.Collapsed ||
                 DiagnosticStatisticsView.Duration(70100, true) != "1m 10.1s")
                 throw new Exception("Elapsed projection outlived source freshness or lost tenths after a minute."); checks++;
+            var liveChat = capturedSnapshot.Single(chat => chat.Id == "chat-b");
+            var liveTurn = liveChat.Turns.Single() with { ElapsedMs = 1000, Output = 100, LiveRemainingMs = 2000 };
+            void PublishLiveTurn(DiagnosticTurn updated) => board.Render(
+                capturedSnapshot.Select(chat => chat.Id == liveChat.Id ? liveChat with { Turns = [updated] } : chat).ToArray(), id => id, _ => true, ordering);
+            var liveTiming = (TextBlock)TurnControl(board, "DiagnosticTurnTiming");
+            if (liveTiming.Text != "TTFT — · Avg TPS —") throw new Exception("Live TPS appeared before output usage was observed.");
+            PublishLiveTurn(liveTurn);
+            board.UpdateLiveElapsed(0);
+            if (liveTiming.Text != "TTFT — · Avg TPS 100.0") throw new Exception("Live TPS did not use the latest measured output.");
+            board.UpdateLiveElapsed(1000);
+            if (liveTiming.Text != "TTFT — · Avg TPS 50.0") throw new Exception("Live TPS did not account for time between usage reports.");
+            PublishLiveTurn(liveTurn with { Output = 160 });
+            board.UpdateLiveElapsed(1000);
+            if (liveTiming.Text != "TTFT — · Avg TPS 80.0") throw new Exception("Live TPS did not update on a new usage report.");
+            board.UpdateLiveElapsed(6000);
+            var frozenTps = liveTiming.Text;
+            board.UpdateLiveElapsed(6100);
+            if (frozenTps != "TTFT — · Avg TPS 53.3" || liveTiming.Text != frozenTps)
+                throw new Exception("Live TPS outlived source freshness."); checks++;
+            var timingBoard = new DiagnosticStatisticsView(new Burn0Theme(false));
+            var timingSize = new Size(508, 420);
+            void LayoutTiming()
+            {
+                timingBoard.Measure(timingSize);
+                timingBoard.Arrange(new Rect(timingSize));
+                timingBoard.UpdateLayout();
+            }
+            double[] TimingPositions()
+            {
+                LayoutTiming();
+                var row = All(timingBoard).OfType<Border>().Single(border => border.Name == "DiagnosticTurnRow");
+                double Left(FrameworkElement element) => element.TranslatePoint(new Point(), row).X;
+                double Right(FrameworkElement element) => element.TranslatePoint(new Point(element.ActualWidth, 0), row).X;
+                var number = TurnControl(row, "DiagnosticTurnNumber");
+                var time = TurnControl(row, "DiagnosticTurnElapsed");
+                var speed = TurnControl(row, "DiagnosticTurnSpeed");
+                var model = TurnControl(row, "DiagnosticTurnModel");
+                var effort = TurnControl(row, "DiagnosticTurnEffort");
+                var total = TurnControl(row, "DiagnosticTurnTokens");
+                var metrics = TurnControl(row, "DiagnosticTurnTiming");
+                var gauge = All(row).OfType<DiagnosticStripeGauge>().Single();
+                if (Right(number) > Left(time) + 1 || Right(time) > Left(speed) + 1 ||
+                    Right(speed) > Left(model) + 1 || Right(model) > Left(effort) + 1 || Right(effort) > Left(total) + 1 ||
+                    Right(metrics) > Left(gauge) + 1 || model.ActualWidth <= 0)
+                    throw new Exception("Turn timer or adjacent content overlaps at the minimum window width.");
+                return [Left(speed), Left(model), Left(effort), Left(total), Left(gauge)];
+            }
+            var clockTurn = liveTurn with { Input = 285500, Output = 4200, TotalTokens = 289700, FirstTextMs = 2300 };
+            foreach (var (startMs, before, after) in new[]
+            {
+                (9900d, "9.9s", "10.1s"), (59900d, "59.9s", "1m 0.1s"),
+                (3599900d, "59m 59.9s", "1h 0m 0.1s"), (359999900d, "99h 59m 59.9s", "100h 0m 0.1s")
+            })
+            {
+                timingBoard.Render([liveChat with { Turns = [clockTurn with { ElapsedMs = startMs }] }], id => id);
+                var clock = (TextBlock)TurnControl(timingBoard, "DiagnosticTurnElapsed");
+                timingBoard.UpdateLiveElapsed(0);
+                var positions = TimingPositions();
+                if (clock.Text != before) throw new Exception("The test did not start before the timer boundary.");
+                timingBoard.UpdateLiveElapsed(200);
+                if (clock.Text != after || !TimingPositions().SequenceEqual(positions))
+                    throw new Exception("The model, effort, tokens or gauge moved after a timer digit changed.");
+                timingBoard.UpdateLiveElapsed(2000);
+                if (!TimingPositions().SequenceEqual(positions))
+                    throw new Exception("Stopping the timer or hiding the spinner moved the turn contents.");
+            }
+            checks++;
             sessions.SelectedItem = selected;
             board.Render(statistics.Snapshot(DateTimeOffset.UtcNow), id => id, id => id == "chat-a");
             All(board).OfType<Button>().Single(b => b.Name == "DiagnosticOpenChat").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -184,6 +294,41 @@ internal static class Program
             timeline.PointAt(null);
             if (timeline.HoverOpen) throw new Exception("The gauge popup remained open after the pointer left."); checks++;
             modeless.Close();
+            var sidebarBoard = new DiagnosticStatisticsView(new Burn0Theme(false));
+            var seed = capturedSnapshot.Single(chat => chat.Id == "chat-a").Turns.First();
+            DiagnosticChat Captured(string id) => new(id, [seed with { Key = "sidebar:" + id, Thread = id }], seed.Shares);
+            string SidebarTitle(string id) => workspaceSidebar.GetValueOrDefault(id)?.Title ?? Loc.T("diagnostics.stats.title_unavailable");
+            var grouped = new[] { "child-nested", "child-scan", "native-project", "main-saved", "attached-peer", "unmatched" }.Select(Captured).ToArray();
+            sidebarBoard.Render(grouped, SidebarTitle, workspaceSidebar.ContainsKey, workspaceSidebar);
+            var tree = All(sidebarBoard).OfType<ListBox>().Single();
+            ListBoxItem ChatItem(string id) => tree.Items.OfType<ListBoxItem>().Single(item => Equals(item.Tag, id));
+            if (!tree.Items.OfType<ListBoxItem>().Select(item => item.Tag).OfType<string>()
+                .SequenceEqual(new[] { "native-project", "main-saved", "child-scan", "child-nested", "attached-peer", "unmatched" }))
+                throw new Exception("Native pin order or project parent-child order was lost."); checks++;
+            var childItem = ChatItem("child-scan");
+            var childMarker = TurnControl(childItem, "DiagnosticSubagentMarker");
+            var nestedMarker = TurnControl(ChatItem("child-nested"), "DiagnosticSubagentMarker");
+            if (childMarker.Visibility != Visibility.Visible || nestedMarker.Visibility != Visibility.Visible ||
+                childMarker.Parent is not DockPanel { Margin.Left: 10 } || nestedMarker.Parent is not DockPanel { Margin.Left: 20 } ||
+                TurnControl(ChatItem("attached-peer"), "DiagnosticSubagentMarker").Visibility != Visibility.Collapsed ||
+                !Texts(childItem).Contains("Scout", StringComparison.Ordinal) || !Texts(ChatItem("child-nested")).Contains("reviewer", StringComparison.Ordinal))
+                throw new Exception("Subagent markers, indentation or native labels do not reflect the recorded lineage."); checks++;
+            tree.SelectedItem = childItem;
+            if (TurnControl(sidebarBoard, "DiagnosticChatAffiliation") is not TextBlock { Text: "Subagent of Dashboard planning", Visibility: Visibility.Visible })
+                throw new Exception("The selected subagent has no parent context."); checks++;
+            sidebarBoard.Render(grouped.Where(chat => chat.Id != "main-saved").ToArray(), SidebarTitle, workspaceSidebar.ContainsKey, workspaceSidebar);
+            if (!ReferenceEquals(tree.SelectedItem, childItem) ||
+                !tree.Items.OfType<ListBoxItem>().Any(item => item.Tag == null && !item.IsEnabled && item.Content is TextBlock { Text: "Dashboard planning" }))
+                throw new Exception("An uncaptured parent did not retain navigation-safe context and child selection."); checks++;
+            tree.SelectedItem = ChatItem("unmatched");
+            if (All(sidebarBoard).OfType<Button>().Single(button => button.Name == "DiagnosticOpenChat").IsEnabled)
+                throw new Exception("An unmatched row gained native navigation when agent grouping was enabled."); checks++;
+            var refreshedSidebar = workspaceSidebar.ToDictionary(pair => pair.Key, pair => pair.Value with { PinnedRank = int.MaxValue });
+            refreshedSidebar["attached-peer"] = refreshedSidebar["attached-peer"] with { ProjectRank = 9 };
+            sidebarBoard.Render(grouped, SidebarTitle, workspaceSidebar.ContainsKey, refreshedSidebar);
+            if (!tree.Items.OfType<ListBoxItem>().Select(item => item.Tag).OfType<string>()
+                .SequenceEqual(new[] { "main-saved", "child-scan", "child-nested", "attached-peer", "native-project", "unmatched" }))
+                throw new Exception("Metadata refreshed in separate batches split a single project into multiple sections."); checks++;
             var images = new List<string>();
             foreach (var scenario in new[] { (Width:1000, Height:670, Dark:false), (Width:560, Height:540, Dark:false), (Width:1000, Height:670, Dark:true) })
             {
@@ -206,8 +351,12 @@ internal static class Program
                     var model = TurnControl(row, "DiagnosticTurnModel");
                     var effort = TurnControl(row, "DiagnosticTurnEffort");
                     var total = TurnControl(row, "DiagnosticTurnTokens");
+                    var breakdown = TurnControl(row, "DiagnosticTurnTokenBreakdown");
                     if (Left(speed) >= Left(model) || Left(model) + model.ActualWidth > Left(effort) ||
-                        Left(effort) + effort.ActualWidth > Left(total) || Math.Abs(Left(total) + total.ActualWidth - (row.ActualWidth - 4)) > 1)
+                        Left(effort) + effort.ActualWidth > Left(total) ||
+                        Math.Abs(Left(total) + total.ActualWidth - (row.ActualWidth - 4)) > 1 ||
+                        Math.Abs(Left(breakdown) + breakdown.ActualWidth - (row.ActualWidth - 4)) > 1 ||
+                        breakdown.TranslatePoint(new Point(), row).Y <= total.TranslatePoint(new Point(), row).Y)
                         throw new Exception("Turn metadata or total lost its horizontal position in the rendered inspector.");
                 }
                 var scale = All(view).OfType<DiagnosticStripeGauge>().Last(g => g.Height == 20);

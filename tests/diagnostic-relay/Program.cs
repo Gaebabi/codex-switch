@@ -72,7 +72,7 @@ try
     var diagnostic = NativeRelayProcess.StartInfo(native, ["app-server"], "http://127.0.0.1:1234/fixture");
     Check("ON injects only the process-scoped endpoint", diagnostic.ArgumentList.Count == 3 && diagnostic.ArgumentList[0] == "-c" && diagnostic.ArgumentList[2] == "app-server");
     var protocolRecords = new List<object>(); var protocolObserver = new ProtocolTelemetry(protocolRecords.Add);
-    var protocolInput = Encoding.UTF8.GetBytes("{\"id\":42,\"method\":\"turn/start\",\"params\":{\"threadId\":\"fixture-thread\",\"input\":\"secret protocol 한글\"}}\n");
+    var protocolInput = Encoding.UTF8.GetBytes("{\"id\":42,\"method\":\"turn/start\",\"params\":{\"threadId\":\"fixture-thread\",\"input\":\"secret protocol 한글\",\"effort\":\"high\",\"collaborationMode\":{\"settings\":{\"reasoning_effort\":\"ultra\",\"developer_instructions\":\"secret rules\"}}}}\n");
     using (var source = new MemoryStream(protocolInput)) using (var destination = new MemoryStream())
     { await protocolObserver.Copy(source, destination, "client_to_native"); Check("Native JSON-RPC bytes including Unicode are relayed verbatim", destination.ToArray().SequenceEqual(protocolInput)); }
     void Protocol(string json) => protocolObserver.Observe("native_to_client", Encoding.UTF8.GetBytes(json));
@@ -85,6 +85,8 @@ try
     Protocol("{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"fixture-thread\",\"turnId\":\"fixture-turn\",\"tokenUsage\":{\"last\":{\"inputTokens\":100,\"cachedInputTokens\":80,\"outputTokens\":15,\"reasoningOutputTokens\":3,\"totalTokens\":115},\"total\":{\"totalTokens\":230}}}}");
     var protocolLog = JsonSerializer.Serialize(protocolRecords);
     Check("Protocol telemetry measures tool, turn, RPC and native token usage without content", protocolLog.Contains("turn_summary") && protocolLog.Contains("toolActiveUnionMs") && protocolLog.Contains("rpcMs") && protocolLog.Contains("native_token_usage") && protocolLog.Contains("\"reasoningOutputTokens\":3") && !protocolLog.Contains("secret"));
+    Check("Protocol telemetry keeps the recorded collaboration effort without collecting instructions",
+        protocolLog.Contains("\"effort\":\"ultra\"") && !protocolLog.Contains("\"effort\":\"high\"") && !protocolLog.Contains("secret rules"));
     var immediateRecords = new List<object>(); var immediate = new ProtocolTelemetry(immediateRecords.Add);
     using (var source = new MemoryStream(Encoding.UTF8.GetBytes("{\"id\":7,\"method\":\"config/read\",\"params\":{}}\n")))
     using (var destination = new ImmediateReplyStream(() => immediate.Observe("native_to_client", Encoding.UTF8.GetBytes("{\"id\":7,\"result\":{}}"))))

@@ -31,16 +31,14 @@ internal sealed class DiagnosticRelayWindow : Window
     private readonly string _relay;
     private readonly Expander _raw;
     private readonly MenuItem _mode;
-    private readonly Dictionary<string, string> _titles = new();
-    private readonly Func<IEnumerable<string>, IReadOnlyDictionary<string, string>>? _lookupTitles;
     private readonly Func<IEnumerable<string>, IReadOnlyDictionary<string, NativeHistoryThreads.SidebarEntry>>? _lookupSidebar;
     private readonly Dictionary<string, NativeHistoryThreads.SidebarEntry> _sidebar = new();
-    private readonly Dictionary<string, DateTimeOffset> _titleTimes = new();
+    private readonly Dictionary<string, DateTimeOffset> _sidebarTimes = new();
     private bool _reading, _closed;
 
     internal DiagnosticRelayWindow(Window owner, string native, RelayInstallation? installation = null, string? home = null,
         string? relayExecutable = null, Burn0Theme? theme = null, DiagnosticStatistics? statistics = null,
-        Func<IEnumerable<string>, IReadOnlyDictionary<string, string>>? titleLookup = null, string? stateDirectory = null, Action<string>? openChat = null,
+        string? stateDirectory = null, Action<string>? openChat = null,
         Func<IEnumerable<string>, IReadOnlyDictionary<string, NativeHistoryThreads.SidebarEntry>>? sidebarLookup = null,
         IReadOnlyDictionary<string, DiagnosticModelBadge>? modelBadges = null)
     {
@@ -54,7 +52,7 @@ internal sealed class DiagnosticRelayWindow : Window
         ToolTipTheme.Install(Resources, palette);
         _relay = relayExecutable ?? Path.Combine(AppContext.BaseDirectory, "diagnostics", "CodexSwitch.Diagnostics.exe");
         _installation = installation ?? new RelayInstallation(directory: stateDirectory, executable: _relay, home: home);
-        _statistics = statistics ?? new(); _feed = new(_installation, _statistics); _lookupTitles = titleLookup; _lookupSidebar = sidebarLookup;
+        _statistics = statistics ?? new(); _feed = new(_installation, _statistics); _lookupSidebar = sidebarLookup;
         _native.Text = native;
         var root = new Grid { Margin = new Thickness(16) }; Content = root;
         root.RowDefinitions.Add(new() { Height = GridLength.Auto }); root.RowDefinitions.Add(new()); root.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -165,15 +163,16 @@ internal sealed class DiagnosticRelayWindow : Window
         return template;
     }
 
-    private string ChatTitle(string id) => _titles.TryGetValue(id, out var title) && !string.IsNullOrWhiteSpace(title) ? title : Loc.T("diagnostics.stats.title_unavailable");
-    private bool MatchedChat(string id) => _titles.ContainsKey(id);
+    private string ChatTitle(string id) => _sidebar.GetValueOrDefault(id)?.Title is { } title && !string.IsNullOrWhiteSpace(title)
+        ? title : Loc.T("diagnostics.stats.title_unavailable");
+    private bool MatchedChat(string id) => _sidebar.ContainsKey(id);
 
     private void RenderEvents()
     {
         _events.Items.Clear();
         foreach (var entry in _feed.RecentEvents.Reverse().Take(30))
         {
-            var details = entry.Thread != null && _titles.TryGetValue(entry.Thread, out var title) && !string.IsNullOrWhiteSpace(title)
+            var details = entry.Thread != null && _sidebar.GetValueOrDefault(entry.Thread)?.Title is { } title && !string.IsNullOrWhiteSpace(title)
                 ? title + "\n" + entry.Details : entry.Details;
             var text = new TextBlock { Text = entry.At.ToLocalTime().ToString("HH:mm:ss", Loc.Culture) + "   " + entry.Label, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = new TextBlock { Text = details, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 } };
             ToolTipService.SetShowDuration(text, 20000); _events.Items.Add(text);
@@ -215,36 +214,36 @@ internal sealed class DiagnosticRelayWindow : Window
             {
                 var (snapshot, observedAt) = await Task.Run(async () =>
                 {
-                    var ready = _feed.ReadySources.Count;
-                    await _feed.Read(token).ConfigureAwait(false);
+                    var readyChanged = await _feed.Read(token).ConfigureAwait(false);
                     var observedAt = Stopwatch.GetTimestamp();
-                    var current = _feed.Loading && ready == _feed.ReadySources.Count
+                    var current = _feed.Loading && !readyChanged
                         ? null : _statistics.Snapshot(DateTimeOffset.UtcNow, _feed.ReadySources);
                     return (current, observedAt);
                 }, token);
                 if (_closed) return;
                 RefreshStatus();
                 if (snapshot == null || !IsVisible) continue;
-                if (_lookupTitles != null)
+                if (_lookupSidebar != null)
                 {
-                    var ids = snapshot.Select(c => c.Id).Where(id => !_titleTimes.TryGetValue(id, out var checkedAt) || DateTimeOffset.UtcNow - checkedAt > TimeSpan.FromSeconds(30)).Take(64).ToArray();
+                    var now = DateTimeOffset.UtcNow;
+                    var ids = snapshot.Select(chat => chat.Id).Where(id =>
+                            now - _sidebarTimes.GetValueOrDefault(id) >= TimeSpan.FromSeconds(_sidebar.ContainsKey(id) ? 30 : 3))
+                        .OrderBy(id => _sidebarTimes.GetValueOrDefault(id)).Take(64).ToArray();
                     if (ids.Length > 0)
                     {
                         try
                         {
-                            var titles = await Task.Run(() => _lookupTitles(ids), token);
-                            var sidebar = _lookupSidebar == null ? null : await Task.Run(() => _lookupSidebar(ids), token);
-                            foreach (var id in ids)
+                            var sidebar = await Task.Run(() => _lookupSidebar(ids), token);
+                            foreach (var id in ids.Where(id => !sidebar.ContainsKey(id))) _sidebar.Remove(id);
+                            foreach (var pair in sidebar)
                             {
-                                if (titles.TryGetValue(id, out var title)) _titles[id] = title;
-                                else _titles.Remove(id);
-                                if (sidebar != null && sidebar.TryGetValue(id, out var entry)) _sidebar[id] = entry;
-                                else _sidebar.Remove(id);
+                                _sidebar[pair.Key] = pair.Value;
+                                _sidebarTimes[pair.Key] = now;
                             }
                         }
                         catch (IOException) { /* Keep the previous exact-ID matches until the next read. */ }
                         catch (System.Text.Json.JsonException) { /* The desktop may be replacing the sidebar preference file. */ }
-                        foreach (var id in ids) _titleTimes[id] = DateTimeOffset.UtcNow;
+                        foreach (var id in ids) _sidebarTimes[id] = now;
                     }
                 }
                 if (_closed) return;

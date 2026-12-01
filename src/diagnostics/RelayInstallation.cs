@@ -20,7 +20,14 @@ internal sealed class RelayInstallation
     private string Receipt => Path.Combine(_directory, "installation.json");
     internal string Events => Path.Combine(_directory, "events.jsonl");
     internal string NewEvents() => Path.Combine(_directory, "events-" + Environment.ProcessId + "-" + Guid.NewGuid().ToString("N") + ".jsonl");
-    internal string[] EventFiles() => Directory.Exists(_directory) ? Directory.GetFiles(_directory, "events*.jsonl").OrderByDescending(File.GetLastWriteTimeUtc).Take(16).ToArray() : Array.Empty<string>();
+    internal string[] EventFiles()
+    {
+        if (!Directory.Exists(_directory)) return Array.Empty<string>();
+        // Running relays flush resource samples throughout the session, even between inference calls.
+        var liveCutoff = DateTime.UtcNow.AddSeconds(-10);
+        return new DirectoryInfo(_directory).EnumerateFiles("events*.jsonl").OrderByDescending(file => file.LastWriteTimeUtc)
+            .TakeWhile((file, index) => index < 16 || file.LastWriteTimeUtc >= liveCutoff).Select(file => file.FullName).ToArray();
+    }
     internal bool Enabled => File.Exists(Receipt) && Same(_get(), Read().RelayExecutable);
     internal string RequestedMode
     {
