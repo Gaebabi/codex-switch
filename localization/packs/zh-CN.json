@@ -42,6 +42,7 @@
     "diagnostics.stats.completed": "已完成",
     "diagnostics.stats.partial": "部分记录",
     "diagnostics.stats.tokens": "观测令牌：输入 {0:N0} · 输出 {1:N0} · 缓存 {2:N0}",
+    "diagnostics.stats.turn_tokens": "{0} 个令牌",
     "diagnostics.stats.partial_hint": "部分记录不可用。未测量工作仍归为未分类。",
     "diagnostics.stats.title_unavailable": "未找到聊天标题",
     "diagnostics.stats.connection": "连接设置",

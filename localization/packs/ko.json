@@ -42,6 +42,7 @@
     "diagnostics.stats.completed": "완료",
     "diagnostics.stats.partial": "일부 구간만 기록",
     "diagnostics.stats.tokens": "관측 토큰: 입력 {0:N0} · 출력 {1:N0} · 캐시 {2:N0}",
+    "diagnostics.stats.turn_tokens": "{0} 토큰",
     "diagnostics.stats.partial_hint": "일부 기록이 없습니다. 측정되지 않은 작업은 미분류로 남습니다.",
     "diagnostics.stats.title_unavailable": "채팅 제목 미확인",
     "diagnostics.stats.connection": "연결 설정",

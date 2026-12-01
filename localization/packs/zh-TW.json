@@ -42,6 +42,7 @@
     "diagnostics.stats.completed": "已完成",
     "diagnostics.stats.partial": "部分記錄",
     "diagnostics.stats.tokens": "觀測權杖：輸入 {0:N0} · 輸出 {1:N0} · 快取 {2:N0}",
+    "diagnostics.stats.turn_tokens": "{0} 個權杖",
     "diagnostics.stats.partial_hint": "部分記錄無法使用。未測量工作仍列為未分類。",
     "diagnostics.stats.title_unavailable": "找不到聊天標題",
     "diagnostics.stats.connection": "連線設定",

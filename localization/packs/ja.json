@@ -42,6 +42,7 @@
     "diagnostics.stats.completed": "完了",
     "diagnostics.stats.partial": "部分的な記録",
     "diagnostics.stats.tokens": "観測トークン: 入力 {0:N0} · 出力 {1:N0} · キャッシュ {2:N0}",
+    "diagnostics.stats.turn_tokens": "{0} トークン",
     "diagnostics.stats.partial_hint": "一部の記録がありません。未計測の処理は未分類のままです。",
     "diagnostics.stats.title_unavailable": "チャット名を確認できません",
     "diagnostics.stats.connection": "接続設定",

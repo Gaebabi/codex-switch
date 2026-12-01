@@ -42,6 +42,7 @@
     "diagnostics.stats.completed": "Completado",
     "diagnostics.stats.partial": "Registro parcial",
     "diagnostics.stats.tokens": "Tokens observados: {0:N0} entrada · {1:N0} salida · {2:N0} caché",
+    "diagnostics.stats.turn_tokens": "{0} tokens",
     "diagnostics.stats.partial_hint": "Faltan algunos registros. El trabajo no medido queda sin asignar.",
     "diagnostics.stats.title_unavailable": "Título del chat no disponible",
     "diagnostics.stats.connection": "Ajustes de conexión",

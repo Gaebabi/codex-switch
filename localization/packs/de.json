@@ -42,6 +42,7 @@
     "diagnostics.stats.completed": "Abgeschlossen",
     "diagnostics.stats.partial": "Teilaufzeichnung",
     "diagnostics.stats.tokens": "Beobachtete Tokens: {0:N0} Eingabe · {1:N0} Ausgabe · {2:N0} Cache",
+    "diagnostics.stats.turn_tokens": "{0} Tokens",
     "diagnostics.stats.partial_hint": "Einige Daten fehlen. Ungemessene Arbeit bleibt unzugeordnet.",
     "diagnostics.stats.title_unavailable": "Chattitel nicht verfügbar",
     "diagnostics.stats.connection": "Verbindungseinstellungen",

@@ -42,6 +42,7 @@
     "diagnostics.stats.completed": "Terminé",
     "diagnostics.stats.partial": "Capture partielle",
     "diagnostics.stats.tokens": "Tokens observés : {0:N0} entrée · {1:N0} sortie · {2:N0} cache",
+    "diagnostics.stats.turn_tokens": "{0} tokens",
     "diagnostics.stats.partial_hint": "Certains enregistrements manquent. Le travail non mesuré reste non attribué.",
     "diagnostics.stats.title_unavailable": "Titre de chat indisponible",
     "diagnostics.stats.connection": "Réglages de connexion",

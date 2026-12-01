@@ -42,6 +42,7 @@
     "diagnostics.stats.completed": "Completed",
     "diagnostics.stats.partial": "Partial capture",
     "diagnostics.stats.tokens": "Observed tokens: {0:N0} in · {1:N0} out · {2:N0} cached",
+    "diagnostics.stats.turn_tokens": "{0} tokens",
     "diagnostics.stats.partial_hint": "Some records are unavailable. Unmeasured work remains unassigned.",
     "diagnostics.stats.title_unavailable": "Chat title unavailable",
     "diagnostics.stats.connection": "Connection settings",

@@ -27,7 +27,7 @@ internal static class Program
             foreach (var line in File.ReadLines(args[1])) { using var record = JsonDocument.Parse(line); measured.Apply("real-probe", record.RootElement); }
             var result = measured.Snapshot(DateTimeOffset.UtcNow).Select(chat => new { chat.Id, Turns = chat.Turns.Select(turn => new
             {
-                turn.Id, turn.ElapsedMs, turn.Calls, turn.Errors, turn.Input, turn.Output, turn.FirstTextMs, turn.Shares, turn.Tools,
+                turn.Id, turn.ElapsedMs, turn.Calls, turn.Errors, turn.Input, turn.Output, turn.TotalTokens, turn.FirstTextMs, turn.Shares, turn.Tools,
                 turn.Model, turn.Effort, turn.Tier, turn.ReturnedModel, turn.ReturnedTier,
                 Timeline = turn.Timeline.Select(segment => new { segment.StartMs, segment.EndMs, Phase = segment.Phase.ToString() }),
                 Llm = turn.Llm.Select(call => new { call.Precise, call.Ambiguous, call.TtftMs, call.StreamTpsApprox, call.EndToEndTps, call.MaxGapMs, call.P95GapMs, call.Chunks, call.DeliveredTokens })
@@ -94,12 +94,21 @@ internal static class Program
             var turn = All(board).OfType<Border>().First(b => b.Name == "DiagnosticTurnRow");
             board.Render(capturedSnapshot, id => nativeTitles.TryGetValue(id, out var title) ? title : Loc.T("diagnostics.stats.title_unavailable"), nativeTitles.ContainsKey);
             if (!Texts((ListBoxItem)selected).Contains("Saved Codex title")) throw new Exception("The inspector did not render the saved Codex title."); checks++;
-            bool HoverContains(string badge, string value) => All(board).OfType<Border>()
-                .Any(control => control.Name == badge && control.ToolTip is TextBlock tip && tip.Text.Contains(value, StringComparison.Ordinal));
-            if (!HoverContains("DiagnosticModelBadge", "gpt-6.1-sol") || !HoverContains("DiagnosticEffortBadge", "high") ||
-                !HoverContains("DiagnosticSpeedBadge", "Fast") || !HoverContains("DiagnosticSpeedBadge", "Response tier · default") ||
-                DiagnosticStatisticsView.SpeedName("ultrafast") != "UltraFast" || DiagnosticStatisticsView.SpeedName(null) == "Standard")
-                throw new Exception("Turn badges lost exact metadata or inferred an unrecorded speed."); checks++;
+            FrameworkElement TurnControl(DependencyObject row, string name) => All(row).OfType<FrameworkElement>().Single(element => element.Name == name);
+            bool HoverContains(FrameworkElement control, string value) => control.ToolTip is TextBlock tip && tip.Text.Contains(value, StringComparison.Ordinal);
+            System.Windows.Shapes.Path[] Bolts(FrameworkElement speed) => All(speed).OfType<System.Windows.Shapes.Path>().ToArray();
+            var standard = TurnControl(turn, "DiagnosticTurnSpeed");
+            var fastRow = All(board).OfType<Border>().Last(b => b.Name == "DiagnosticTurnRow");
+            var fast = TurnControl(fastRow, "DiagnosticTurnSpeed");
+            if (Bolts(standard) is not [{ Fill: null }] || !HoverContains(standard, "Standard") ||
+                Bolts(fast) is not [{ Fill: not null }] || !HoverContains(fast, "Fast") || !HoverContains(fast, "Response tier · default"))
+                throw new Exception("Standard and Fast must show distinct bolts and preserve the recorded request and response tiers."); checks++;
+            if (TurnControl(fastRow, "DiagnosticTurnModel") is not TextBlock { Text: "gpt-6.1-sol" } ||
+                TurnControl(fastRow, "DiagnosticTurnEffort") is not TextBlock { Text: "high" } ||
+                TurnControl(fastRow, "DiagnosticTurnTokens") is not TextBlock { Text: "120 tokens" } tokens ||
+                !HoverContains(tokens, "100 in · 20 out · 80 cached") ||
+                TurnControl(turn, "DiagnosticTurnTokens") is not TextBlock { Text: "— tokens" })
+                throw new Exception("A turn must show its recorded model, reasoning and total without implying missing usage was zero."); checks++;
             if (!DiagnosticModelBadge.IsHuggingFace("https://router.huggingface.co/v1") ||
                 DiagnosticModelBadge.IsHuggingFace("https://huggingface.co.example.invalid/v1") ||
                 DiagnosticModelBadge.IsHuggingFace("https://example.invalid/huggingface.co"))
@@ -121,6 +130,10 @@ internal static class Program
             if (spinner.Visibility != Visibility.Visible) throw new Exception("A live chat has no spinner."); checks++;
             sessions.SelectedItem = sessions.Items.OfType<ListBoxItem>().Single(i => Equals(i.Tag, "chat-b"));
             var turnSpinner = All(board).OfType<System.Windows.Shapes.Ellipse>().Single(x => x.Name == "DiagnosticTurnSpinner");
+            var ultraFast = TurnControl(board, "DiagnosticTurnSpeed");
+            if (Bolts(ultraFast) is not [{ Fill: not null }, { Fill: not null } front] ||
+                Canvas.GetLeft(front) is not 4 || !HoverContains(ultraFast, "UltraFast"))
+                throw new Exception("UltraFast must show two overlapping filled bolts."); checks++;
             if (turnSpinner.Visibility != Visibility.Visible || DockPanel.GetDock(turnSpinner) != Dock.Left || Texts(board).Contains("Running"))
                 throw new Exception("The running turn must show a leading spinner without inline status text."); checks++;
             var liveItem = (ListBoxItem)sessions.SelectedItem;
@@ -186,6 +199,17 @@ internal static class Program
                 var surface = (Grid)preview.Content;
                 surface.Measure(new Size(scenario.Width, scenario.Height)); surface.Arrange(new Rect(0, 0, scenario.Width, scenario.Height)); surface.UpdateLayout();
                 if (surface.ActualWidth <= 0 || All(preview).OfType<DiagnosticStripeGauge>().Any(g => double.IsNaN(g.ActualWidth))) throw new Exception("Statistics layout failed.");
+                foreach (var row in All(view).OfType<Border>().Where(b => b.Name == "DiagnosticTurnRow"))
+                {
+                    double Left(FrameworkElement element) => element.TranslatePoint(new Point(), row).X;
+                    var speed = TurnControl(row, "DiagnosticTurnSpeed");
+                    var model = TurnControl(row, "DiagnosticTurnModel");
+                    var effort = TurnControl(row, "DiagnosticTurnEffort");
+                    var total = TurnControl(row, "DiagnosticTurnTokens");
+                    if (Left(speed) >= Left(model) || Left(model) + model.ActualWidth > Left(effort) ||
+                        Left(effort) + effort.ActualWidth > Left(total) || Math.Abs(Left(total) + total.ActualWidth - (row.ActualWidth - 4)) > 1)
+                        throw new Exception("Turn metadata or total lost its horizontal position in the rendered inspector.");
+                }
                 var scale = All(view).OfType<DiagnosticStripeGauge>().Last(g => g.Height == 20);
                 scale.PointAt(scale.ActualWidth * .59); surface.UpdateLayout();
                 var image = new RenderTargetBitmap(scenario.Width, scenario.Height, 96, 96, PixelFormats.Pbgra32);

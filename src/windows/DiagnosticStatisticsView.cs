@@ -13,6 +13,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using ShapePath = System.Windows.Shapes.Path;
 
 namespace CodexAccountDesk;
 
@@ -198,7 +199,8 @@ internal sealed class DiagnosticStripeGauge : FrameworkElement
 internal sealed class DiagnosticStatisticsView : Grid
 {
     private sealed record ChatRow(ListBoxItem Item, TextBlock Title, TextBlock Info, DiagnosticStripeGauge Gauge, FrameworkElement Spinner);
-    private sealed record TurnRow(Border Item, TextBlock Heading, TextBlock Metrics, DiagnosticStripeGauge Gauge, FrameworkElement Spinner, StackPanel Badges)
+    private sealed record TurnRow(Border Item, TextBlock Heading, TextBlock Metrics, DiagnosticStripeGauge Gauge,
+        FrameworkElement Spinner, DockPanel MetadataDisplay, TextBlock Tokens)
     {
         internal (string? Model, string? Tier, string? Effort, string? ReturnedModel, string? ReturnedTier)? Metadata;
     }
@@ -281,10 +283,12 @@ internal sealed class DiagnosticStatisticsView : Grid
         return spinner;
     }
 
-    internal static string SpeedName(string? tier) => tier switch
+    private static (string Name, int Bolts, bool Filled) Speed(string? tier) => tier switch
     {
-        "priority" or "fast" => "Fast", "ultrafast" => "UltraFast", "default" or "standard" => "Standard",
-        _ => tier ?? Loc.T("diagnostics.stats.badge_unknown")
+        "default" or "standard" => ("Standard", 1, false),
+        "priority" or "fast" => ("Fast", 1, true),
+        "ultrafast" => ("UltraFast", 2, true),
+        _ => (tier ?? Loc.T("diagnostics.stats.badge_unknown"), 0, false)
     };
 
     private static readonly Lazy<Task<BitmapSource?>> HuggingFaceIcon = new(LoadHuggingFaceIcon);
@@ -307,55 +311,76 @@ internal sealed class DiagnosticStatisticsView : Grid
         catch (OperationCanceledException) { return null; }
     }
 
-    private static async void ApplyHuggingFaceIcon(Border badge)
+    private static async void ApplyHuggingFaceIcon(Image icon)
     {
-        if (await HuggingFaceIcon.Value is { } logo) badge.Child = new Image { Source = logo, Width = 15, Height = 15 };
+        if (await HuggingFaceIcon.Value is not { } logo) return;
+        icon.Source = logo;
+        icon.Visibility = Visibility.Visible;
     }
 
-    private Border Badge(string name, string path, string detail, string color)
+    private static readonly Geometry Lightning = Geometry.Parse("M7.5 1L1 8.5H5L3.5 14L10 6.5H6Z");
+
+    private FrameworkElement SpeedIcon(int bolts, bool filled)
     {
-        var glyph = new System.Windows.Shapes.Path { Data = Geometry.Parse(path), Stroke = _theme.Color(color),
-            StrokeThickness = 1.25, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
-            Stretch = Stretch.Uniform, Width = 13, Height = 13, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-        var badge = new Border { Name = name, Child = glyph, Width = 22, Height = 21, Margin = new Thickness(3, 0, 0, 0),
-            Background = _theme.Color("surface"), CornerRadius = new CornerRadius(4), ToolTip = Hover(detail) };
-        AutomationProperties.SetName(badge, detail);
-        return badge;
+        if (bolts == 0)
+            return Label("—", 11);
+
+        var brush = _theme.Color(filled ? "accent" : "muted");
+        var icon = new Canvas { Width = bolts == 2 ? 15 : 11, Height = 15, Background = Brushes.Transparent };
+        icon.Children.Add(new ShapePath { Data = Lightning, Fill = filled ? brush : null, Stroke = brush, StrokeLineJoin = PenLineJoin.Round });
+        if (bolts == 2)
+        {
+            var front = new ShapePath { Data = Lightning, Fill = brush, Stroke = _theme.Color("canvas"), StrokeThickness = 1.25, StrokeLineJoin = PenLineJoin.Round };
+            Canvas.SetLeft(front, 4);
+            icon.Children.Add(front);
+        }
+        return icon;
     }
 
-    private void RenderBadges(TurnRow row, DiagnosticTurn turn)
+    private void RenderMetadata(TurnRow row, DiagnosticTurn turn)
     {
         var metadata = (turn.Model, turn.Tier, turn.Effort, turn.ReturnedModel, turn.ReturnedTier);
         if (row.Metadata == metadata) return;
         row.Metadata = metadata;
-        row.Badges.Children.Clear();
+        var display = row.MetadataDisplay;
+        display.Children.Clear();
         var unknown = Loc.T("diagnostics.stats.badge_unknown");
         var model = turn.Model != null ? _models?.GetValueOrDefault(turn.Model) : null;
-        var requested = model?.Name ?? turn.Model ?? unknown;
-        var modelBadge = Badge("DiagnosticModelBadge", "M3 3H13V13H3Z M6 6H10V10H6Z M0 6H3 M0 10H3 M13 6H16 M13 10H16 M6 0V3 M10 0V3 M6 13V16 M10 13V16",
-            Loc.F("diagnostics.stats.badge_model", requested, turn.ReturnedModel ?? unknown), "text");
-        row.Badges.Children.Add(modelBadge);
-        if (model?.HuggingFace == true) ApplyHuggingFaceIcon(modelBadge);
-        var effortPath = turn.Effort switch
+        if (model?.HuggingFace == true)
         {
-            "minimal" or "low" => "M2 14H12 M3 12V8",
-            "medium" => "M2 14H12 M3 12V8 M7 12V5",
-            "high" => "M2 14H12 M3 12V8 M7 12V5 M11 12V2",
-            "xhigh" or "max" or "ultra" => "M1 14H15 M2 12V9 M6 12V7 M10 12V4 M14 12V1",
-            _ => "M3 13H13"
-        };
-        row.Badges.Children.Add(Badge("DiagnosticEffortBadge", effortPath, Loc.F("diagnostics.stats.badge_effort", turn.Effort ?? unknown), "text"));
-        var speed = SpeedName(turn.Tier);
-        var speedPath = speed switch
-        {
-            "UltraFast" => "M5 1L1 8H4L2 15L8 7H5 M12 1L8 8H11L9 15L15 7H12",
-            "Fast" => "M9 1L3 9H7L5 15L13 6H9Z",
-            "Standard" => "M8 1A7 7 0 1 0 8 15A7 7 0 1 0 8 1 M8 4V8H11",
-            _ => "M3 8H13"
-        };
-        row.Badges.Children.Add(Badge("DiagnosticSpeedBadge", speedPath,
-            Loc.F("diagnostics.stats.badge_speed", speed, turn.Tier ?? unknown, turn.ReturnedTier ?? unknown),
-            speed is "Fast" or "UltraFast" ? "accent" : "muted"));
+            var brand = new Image { Width = 14, Height = 14, Margin = new Thickness(0, 0, 5, 0),
+                VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+            DockPanel.SetDock(brand, Dock.Left);
+            display.Children.Add(brand);
+            ApplyHuggingFaceIcon(brand);
+        }
+        var speed = Speed(turn.Tier);
+        var icon = SpeedIcon(speed.Bolts, speed.Filled);
+        icon.Name = "DiagnosticTurnSpeed";
+        icon.VerticalAlignment = VerticalAlignment.Center;
+        icon.Margin = new Thickness(0, 0, 5, 0);
+        var speedDetail = Loc.F("diagnostics.stats.badge_speed", speed.Name, turn.Tier ?? unknown, turn.ReturnedTier ?? unknown);
+        icon.ToolTip = Hover(speedDetail);
+        AutomationProperties.SetName(icon, speedDetail);
+        DockPanel.SetDock(icon, Dock.Left);
+        display.Children.Add(icon);
+
+        var effort = Label(turn.Effort ?? "—", 11);
+        effort.Name = "DiagnosticTurnEffort";
+        effort.Foreground = _theme.Color("muted");
+        effort.Margin = new Thickness(8, 0, 0, 0);
+        effort.VerticalAlignment = VerticalAlignment.Center;
+        effort.ToolTip = Hover(Loc.F("diagnostics.stats.badge_effort", turn.Effort ?? unknown));
+        DockPanel.SetDock(effort, Dock.Right);
+        display.Children.Add(effort);
+
+        var requested = model?.Name ?? turn.Model;
+        var modelName = Label(requested ?? turn.ReturnedModel ?? "—", 12);
+        modelName.Name = "DiagnosticTurnModel";
+        modelName.VerticalAlignment = VerticalAlignment.Center;
+        modelName.TextTrimming = TextTrimming.CharacterEllipsis;
+        modelName.ToolTip = Hover(Loc.F("diagnostics.stats.badge_model", requested ?? unknown, turn.ReturnedModel ?? unknown));
+        display.Children.Add(modelName);
     }
 
     internal void Render(IReadOnlyList<DiagnosticChat> chats, Func<string, string> titles, Func<string, bool>? matched = null,
@@ -483,25 +508,37 @@ internal sealed class DiagnosticStatisticsView : Grid
             if (!_turnRows.TryGetValue(turn.Key, out var row))
             {
                 var content = new StackPanel { Margin = new Thickness(0, 7, 4, 7) };
-                var top = new DockPanel(); var heading = Label("", 12, true); heading.TextTrimming = TextTrimming.CharacterEllipsis;
+                var top = new DockPanel { MinHeight = 21 };
+                var heading = Label("", 12, true);
                 var spinner = Spinner("DiagnosticTurnSpinner", new Thickness(0, 0, 5, 0));
-                var badges = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-                DockPanel.SetDock(badges, Dock.Right); top.Children.Add(badges);
-                DockPanel.SetDock(spinner, Dock.Left); top.Children.Add(spinner); top.Children.Add(heading); content.Children.Add(top);
+                var tokens = Label("", 12);
+                tokens.Name = "DiagnosticTurnTokens";
+                tokens.Margin = new Thickness(10, 0, 0, 0);
+                tokens.VerticalAlignment = VerticalAlignment.Center;
+                DockPanel.SetDock(tokens, Dock.Right); top.Children.Add(tokens);
+                DockPanel.SetDock(spinner, Dock.Left); top.Children.Add(spinner);
                 heading.VerticalAlignment = VerticalAlignment.Center;
+                DockPanel.SetDock(heading, Dock.Left); top.Children.Add(heading);
+                var metadata = new DockPanel { Margin = new Thickness(12, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
+                top.Children.Add(metadata); content.Children.Add(top);
                 var bottom = new Grid { Margin = new Thickness(0, 5, 0, 0) };
                 bottom.ColumnDefinitions.Add(new() { Width = GridLength.Auto, SharedSizeGroup = "TimingMetrics" }); bottom.ColumnDefinitions.Add(new());
                 var metrics = Label("", 11); metrics.Margin = new Thickness(0, 0, 10, 0);
                 var gauge = new DiagnosticStripeGauge(_theme) { VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(gauge, 1); bottom.Children.Add(metrics); bottom.Children.Add(gauge); content.Children.Add(bottom);
                 var item = new Border { Name = "DiagnosticTurnRow", Child = content, BorderBrush = _theme.Color("divider"), BorderThickness = new Thickness(0, 0, 0, 1) };
                 ToolTipService.SetShowDuration(heading, 20000);
-                row = new(item, heading, metrics, gauge, spinner, badges); _turnRows[turn.Key] = row; _turns.Children.Insert(Math.Min(i + 1, _turns.Children.Count), item);
+                row = new(item, heading, metrics, gauge, spinner, metadata, tokens); _turnRows[turn.Key] = row; _turns.Children.Insert(Math.Min(i + 1, _turns.Children.Count), item);
             }
             var status = turn.Running ? Loc.T("diagnostics.stats.running") : turn.Status switch { "failed" => Loc.T("diagnostics.stats.failed"), "captureEnded" or "interrupted" => Loc.T("diagnostics.stats.capture_ended"), _ => Loc.T("diagnostics.stats.completed") };
             row.Heading.Text = Loc.F("diagnostics.stats.turn_label", chat.Turns.Count - i) + "   " + Duration(turn.ElapsedMs);
             row.Spinner.Visibility = turn.Running ? Visibility.Visible : Visibility.Collapsed;
             row.Gauge.Set(turn);
-            RenderBadges(row, turn);
+            RenderMetadata(row, turn);
+            row.Tokens.Text = Loc.F("diagnostics.stats.turn_tokens", turn.TotalTokens?.ToString("N0", Loc.Culture) ?? "—");
+            var tokenDetail = turn.TotalTokens.HasValue
+                ? Loc.F("diagnostics.stats.tokens", turn.Input, turn.Output, turn.Cached)
+                : Loc.T("diagnostics.stats.badge_unknown");
+            row.Tokens.ToolTip = Hover(tokenDetail);
             var timed = turn.Llm.Where(c => c.Precise && !c.Ambiguous).ToArray();
             var eligible = timed.Where(c => c.StreamTpsApprox.HasValue).ToArray();
             var rate = eligible.Length > 0 ? eligible.Sum(c => c.DeliveredTokens!.Value) * 1000d / eligible.Sum(c => c.End!.Value - c.FirstOutput!.Value) : (double?)null;
@@ -510,7 +547,7 @@ internal sealed class DiagnosticStatisticsView : Grid
             row.Metrics.ToolTip = Hover(Loc.T("diagnostics.stats.timing_hint") + (!turn.Llm.Any(c => c.Precise) ? "\n" + Loc.T("diagnostics.stats.timing_unavailable") : "\n" + Loc.T("diagnostics.stats.recent_calls") + "\n" + string.Join("\n", turn.Llm.TakeLast(3).Select((call, index) => Loc.F("diagnostics.stats.call_timing", turn.Llm.Count - Math.Min(3, turn.Llm.Count) + index + 1, call.TtftMs.HasValue ? Duration(call.TtftMs.Value) : "—", Rate(call.StreamTpsApprox), Rate(call.EndToEndTps), call.MaxGapMs.HasValue && !call.Ambiguous ? Duration(call.MaxGapMs.Value) : "—", call.P95GapMs.HasValue && !call.Ambiguous ? Duration(call.P95GapMs.Value) : "—", call.Chunks)))));
             row.Heading.ToolTip = Hover(status + (turn.Partial ? " · " + Loc.T("diagnostics.stats.partial") : "") + "\n" +
                 turn.Started.ToLocalTime().ToString("G", Loc.Culture) + "\n" + Loc.F("diagnostics.stats.calls", turn.Calls, turn.Errors) + "\n" + string.Join("\n", ShareLabels(turn.Shares)) +
-                "\n\n" + (turn.Model ?? "—") + (turn.Tier == null ? "" : " · " + turn.Tier) + "\n" + Loc.F("diagnostics.stats.tokens", turn.Input, turn.Output, turn.Cached) + "\n" + turn.Id +
+                "\n\n" + (turn.Model ?? "—") + (turn.Tier == null ? "" : " · " + turn.Tier) + "\n" + turn.Id +
                 (turn.Partial ? "\n" + Loc.T("diagnostics.stats.partial_hint") : ""));
         }
     }
