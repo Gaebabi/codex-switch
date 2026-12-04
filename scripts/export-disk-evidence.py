@@ -9,7 +9,7 @@ parser.add_argument('--revision',required=True)
 args=parser.parse_args()
 if not re.fullmatch('[a-f0-9]{40}',args.revision):raise SystemExit('Exact disk evidence revision required')
 data=json.loads(Path('artifacts/disk-io-native.json').read_text(encoding='utf-8'))
-expected_hardware_checks=75
+expected_hardware_checks=76
 if data['failed'] or data['passed']!=expected_hardware_checks or len(data['checks'])!=expected_hardware_checks:
     raise SystemExit(f"Expected {expected_hardware_checks} passing hardware/disk/folder contracts, got {data['passed']} pass and {data['failed']} fail")
 native=data['nativeDiskIo']
