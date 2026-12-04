@@ -68,6 +68,27 @@ internal static class StatisticsContracts
     {
         var count = 0;
         void Check(bool value, string name) { if (!value) throw new Exception(name); count++; }
+        var desktop = new DiagnosticStatistics(); var observedAt = DateTimeOffset.UtcNow;
+        var active = new (string Thread, string? Turn, bool Running, string? Status)[] { ("native", "turn", true, "inProgress") };
+        desktop.ObserveDesktopTurns(observedAt, active);
+        desktop.ObserveDesktopTurns(observedAt.AddSeconds(2), active);
+        using (var document = JsonDocument.Parse(JsonSerializer.Serialize(new { at = observedAt.AddSeconds(2), data = new
+        {
+            kind = "native_token_usage", thread = "native", turn = "turn", last = new { totalTokens = 100 }
+        } }))) desktop.Apply("fixture-relay", document.RootElement);
+        Check(desktop.Snapshot(observedAt.AddSeconds(2)).Single().Turns.Single() is { Running: true, Partial: true },
+            "A relay record without turn timing cannot replace an active desktop observation.");
+        desktop.ObserveDesktopTurns(observedAt.AddSeconds(6), null);
+        Check(desktop.Snapshot(observedAt.AddSeconds(7), new HashSet<string>()).Single().Turns.Single() is
+            { Running: false, Partial: true, ElapsedMs: 2000, FirstTextMs: null, TotalTokens: null },
+            "A disconnected desktop observation ends at its last measured activity without inventing request timing or usage.");
+        using (var document = JsonDocument.Parse(JsonSerializer.Serialize(new { at = observedAt, data = new
+        {
+            kind = "native_protocol", thread = "native", turn = "turn", method = "turn/started"
+        } }))) desktop.Apply("fixture-relay", document.RootElement);
+        Check(desktop.Snapshot(observedAt, new HashSet<string>()).Single().Turns.Single().Partial &&
+            desktop.Snapshot(observedAt, new HashSet<string> { "fixture-relay" }).Single().Turns.Single() is { Partial: false, Running: true },
+            "The ready detailed capture replaces only its matching desktop turn without counting it twice.");
         var statistics = Fixture(); var chats = statistics.Snapshot(DateTimeOffset.UtcNow);
         var chat = chats.Single(c => c.Id == "chat-a"); var turn = chat.Turns.Single(t => t.Id == "turn-a");
         Check(turn.Effort == "high" && turn.Tier == "priority" && turn.ReturnedTier == "default" &&

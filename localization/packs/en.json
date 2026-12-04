@@ -55,6 +55,7 @@
     "diagnostics.stats.connection": "Connection settings",
     "diagnostics.stats.raw": "Raw events",
     "diagnostics.stats.live": "Live capture",
+    "diagnostics.stats.desktop_live": "Live turn monitoring. Restart Codex when idle to add request timing.",
     "diagnostics.stats.off_live": "OFF requested; existing capture continues until Codex restarts.",
     "diagnostics.stats.loading": "Loading recorded turns…",
     "diagnostics.title": "Diagnostic Relay",

@@ -32,15 +32,17 @@ internal sealed class DiagnosticRelayWindow : Window
     private readonly Expander _raw;
     private readonly MenuItem _mode;
     private readonly Func<IEnumerable<string>, IReadOnlyDictionary<string, NativeHistoryThreads.SidebarEntry>>? _lookupSidebar;
+    private readonly Func<DesktopThreadState[]?>? _observeDesktop;
     private readonly Dictionary<string, NativeHistoryThreads.SidebarEntry> _sidebar = new();
     private readonly Dictionary<string, DateTimeOffset> _sidebarTimes = new();
-    private bool _reading, _closed;
+    private bool _reading, _closed, _desktopConnected;
+    private string? _modeError;
 
     internal DiagnosticRelayWindow(Window owner, string native, RelayInstallation? installation = null, string? home = null,
         string? relayExecutable = null, Burn0Theme? theme = null, DiagnosticStatistics? statistics = null,
         string? stateDirectory = null, Action<string>? openChat = null,
         Func<IEnumerable<string>, IReadOnlyDictionary<string, NativeHistoryThreads.SidebarEntry>>? sidebarLookup = null,
-        IReadOnlyDictionary<string, DiagnosticModelBadge>? modelBadges = null)
+        IReadOnlyDictionary<string, DiagnosticModelBadge>? modelBadges = null, Func<DesktopThreadState[]?>? observeDesktop = null)
     {
         var palette = theme ?? new Burn0Theme(false);
         Title = Loc.T("diagnostics.title"); Width = 1000; Height = 670; MinWidth = 540; MinHeight = 420;
@@ -52,7 +54,7 @@ internal sealed class DiagnosticRelayWindow : Window
         ToolTipTheme.Install(Resources, palette);
         _relay = relayExecutable ?? Path.Combine(AppContext.BaseDirectory, "diagnostics", "CodexSwitch.Diagnostics.exe");
         _installation = installation ?? new RelayInstallation(directory: stateDirectory, executable: _relay, home: home);
-        _statistics = statistics ?? new(); _feed = new(_installation, _statistics); _lookupSidebar = sidebarLookup;
+        _statistics = statistics ?? new(); _feed = new(_installation, _statistics); _lookupSidebar = sidebarLookup; _observeDesktop = observeDesktop;
         _native.Text = native;
         var root = new Grid { Margin = new Thickness(16) }; Content = root;
         root.RowDefinitions.Add(new() { Height = GridLength.Auto }); root.RowDefinitions.Add(new()); root.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -71,19 +73,21 @@ internal sealed class DiagnosticRelayWindow : Window
         _mode = DropdownTheme.Switch(Loc.T("diagnostics.on"), false, palette);
         _mode.Name = "DiagnosticModeSwitch";
         _mode.Foreground = palette.Color("text");
-        _mode.Click += (_, _) =>
+        _mode.Click += async (_, _) =>
         {
+            _modeError = null;
             try
             {
                 if (_installation.RequestedMode == "on_requested") _installation.Disable();
                 else
                 {
                     if (!File.Exists(_relay)) throw new IOException(Loc.T("diagnostics.missing_package"));
-                    _installation.Enable(_native.Text);
+                    _native.Text = _installation.Enable(_native.Text, useSavedNative: true);
                 }
-                RefreshStatus();
             }
-            catch (Exception error) { RefreshStatus(); _status.Text = error.Message; }
+            catch (Exception error) { _modeError = error.Message; }
+            RefreshStatus();
+            if (_modeError == null) await ReadEvents();
         };
         var switches = new Menu { Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Center };
         switches.Items.Add(_mode); actions.Children.Add(switches);
@@ -112,7 +116,12 @@ internal sealed class DiagnosticRelayWindow : Window
         _elapsedTimer.Tick += (_, _) => _board.UpdateLiveElapsed();
         IsVisibleChanged += (_, _) =>
         {
-            if (!IsVisible) { _timer.Stop(); _elapsedTimer.Stop(); return; }
+            if (!IsVisible)
+            {
+                if (!_mode.IsChecked || _observeDesktop == null) _timer.Stop();
+                _elapsedTimer.Stop();
+                return;
+            }
             _timer.Start(); _elapsedTimer.Start();
             _ = Dispatcher.InvokeAsync(ReadEvents, DispatcherPriority.Background);
         };
@@ -179,21 +188,21 @@ internal sealed class DiagnosticRelayWindow : Window
         }
     }
 
-    private void RefreshStatus()
+    private void RefreshStatus(string? requested = null)
     {
         var live = _statistics.LastHeartbeat.HasValue && DateTimeOffset.UtcNow - _statistics.LastHeartbeat.Value < TimeSpan.FromSeconds(5);
-        var requested = _installation.RequestedMode;
+        requested ??= _installation.RequestedMode;
         _mode.IsChecked = requested == "on_requested";
         _mode.Header = Loc.T(_mode.IsChecked ? "diagnostics.on" : "diagnostics.off");
         var key = requested switch
         {
-            "on_requested" => live ? "diagnostics.stats.live" : "diagnostics.on_requested",
+            "on_requested" => live ? "diagnostics.stats.live" : _desktopConnected ? "diagnostics.stats.desktop_live" : "diagnostics.on_requested",
             "off_requested" => live ? "diagnostics.stats.off_live" : "diagnostics.off_requested",
             "custom_backend" => live ? "diagnostics.stats.off_live" : "diagnostics.custom_backend",
             "external_override" => "diagnostics.external_override",
             _ => "diagnostics.unconfigured"
         };
-        _status.Text = _feed.Loading ? Loc.T("diagnostics.stats.loading") : Loc.T(key);
+        _status.Text = _modeError ?? (_feed.Loading && !live && !_desktopConnected ? Loc.T("diagnostics.stats.loading") : Loc.T(key));
         _status.ToolTip = _feed.InvalidRecords > 0 || _statistics.Dropped > 0 ? Loc.T("diagnostics.stats.partial_hint") : null;
     }
 
@@ -212,11 +221,23 @@ internal sealed class DiagnosticRelayWindow : Window
             var token = _stop.Token;
             do
             {
+                var requested = _installation.RequestedMode;
+                var enabled = requested == "on_requested";
+                var observed = enabled ? _observeDesktop?.Invoke() : null;
+                _desktopConnected = observed != null;
+                var desktopChanged = _statistics.ObserveDesktopTurns(DateTimeOffset.UtcNow, observed?.Select(thread =>
+                    (thread.Id, thread.LastTurnId, thread.Status == "active" && thread.LastTurnStatus == "inProgress", thread.LastTurnStatus)));
+                RefreshStatus(requested);
+                if (!IsVisible)
+                {
+                    if (!enabled || _observeDesktop == null) _timer.Stop();
+                    return;
+                }
                 var (snapshot, observedAt) = await Task.Run(async () =>
                 {
                     var readyChanged = await _feed.Read(token).ConfigureAwait(false);
                     var observedAt = Stopwatch.GetTimestamp();
-                    var current = _feed.Loading && !readyChanged
+                    var current = _feed.Loading && !readyChanged && !desktopChanged
                         ? null : _statistics.Snapshot(DateTimeOffset.UtcNow, _feed.ReadySources);
                     return (current, observedAt);
                 }, token);

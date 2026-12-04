@@ -50,12 +50,18 @@ internal sealed class SessionActivityLedger
     }
     public DesktopThreadState[] Threads()
     {
-        lock (_sync) return _entries.Where(pair => pair.Value.Status != null && !pair.Value.Child).Select(pair =>
+        lock (_sync) return ReadThreads(includeChildren: false);
+    }
+    internal DesktopThreadState[]? ObservedThreads()
+    {
+        lock (_sync) return _discovered ? ReadThreads(includeChildren: true) : null;
+    }
+    private DesktopThreadState[] ReadThreads(bool includeChildren) =>
+        _entries.Where(pair => pair.Value.Status != null && (includeChildren || !pair.Value.Child)).Select(pair =>
         {
             var e = pair.Value;
             return new DesktopThreadState(pair.Key, e.Owner, e.Status!, e.Waiting, e.Goal, e.Title, e.ResumeState, e.LastTurnId, e.LastTurnStatus, e.LastMessageId);
         }).ToArray();
-    }
     internal int? QueuedFor(string id)
     {
         lock (_sync)

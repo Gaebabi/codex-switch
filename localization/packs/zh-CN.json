@@ -55,6 +55,7 @@
     "diagnostics.stats.connection": "连接设置",
     "diagnostics.stats.raw": "原始事件",
     "diagnostics.stats.live": "实时记录中",
+    "diagnostics.stats.desktop_live": "正在实时监测轮次。Codex 空闲时重启即可测量请求耗时。",
     "diagnostics.stats.off_live": "已请求 OFF；现有记录将持续到 Codex 重启。",
     "diagnostics.stats.loading": "正在加载已记录轮次…",
     "diagnostics.title": "诊断中继",

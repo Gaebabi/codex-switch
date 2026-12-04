@@ -55,6 +55,7 @@
     "diagnostics.stats.connection": "接続設定",
     "diagnostics.stats.raw": "生イベント",
     "diagnostics.stats.live": "ライブ記録中",
+    "diagnostics.stats.desktop_live": "ターンをライブ監視中です。リクエストの計測は作業完了後に Codex を再起動すると始まります。",
     "diagnostics.stats.off_live": "OFF 予約済み。Codex の再起動まで既存の記録が続きます。",
     "diagnostics.stats.loading": "記録済みターンを読み込み中…",
     "diagnostics.title": "診断リレー",

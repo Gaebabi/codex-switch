@@ -55,6 +55,7 @@
     "diagnostics.stats.connection": "Verbindungseinstellungen",
     "diagnostics.stats.raw": "Rohereignisse",
     "diagnostics.stats.live": "Live-Aufzeichnung",
+    "diagnostics.stats.desktop_live": "Live-Überwachung der Turns. Starte Codex im Leerlauf neu, um Anfragen zu messen.",
     "diagnostics.stats.off_live": "OFF angefordert; die Aufnahme läuft bis zum Codex-Neustart weiter.",
     "diagnostics.stats.loading": "Aufgezeichnete Runden werden geladen…",
     "diagnostics.title": "Diagnoserelais",

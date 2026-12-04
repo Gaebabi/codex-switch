@@ -55,6 +55,7 @@
     "diagnostics.stats.connection": "Configurações de conexão",
     "diagnostics.stats.raw": "Eventos brutos",
     "diagnostics.stats.live": "Registro ao vivo",
+    "diagnostics.stats.desktop_live": "Monitoramento de turnos ao vivo. Reinicie o Codex quando estiver ocioso para medir as solicitações.",
     "diagnostics.stats.off_live": "OFF solicitado; o registro atual continua até reiniciar o Codex.",
     "diagnostics.stats.loading": "Carregando turnos registrados…",
     "diagnostics.title": "Relay de diagnóstico",

@@ -61,6 +61,35 @@ internal static class Program
             mode.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             if (launcher != null || state.RequestedMode != "off_requested" || mode.IsChecked) throw new Exception("OFF did not restore bundled native discovery."); checks++;
             if (!Equals(mode.Header, Loc.T("diagnostics.off"))) throw new Exception("The toggle label did not follow the requested mode."); checks++;
+            var liveStats = new DiagnosticStatistics();
+            var desktop = new SessionActivityLedger();
+            desktop.Discover("desktop-chat", "client");
+            using (var snapshot = JsonDocument.Parse("""
+                {"type":"snapshot","revision":1,"conversationState":{"threadRuntimeStatus":{"type":"active"},
+                 "turns":[{"turnId":"live-turn","status":"inProgress"}]}}
+                """)) desktop.Apply("desktop-chat", "client", snapshot.RootElement);
+            desktop.CompleteDiscovery();
+            {
+                var reopened = new DiagnosticRelayWindow(owner, Path.Combine(root, "new-discovery", "codex.exe"), state,
+                    relayExecutable: relay, statistics: liveStats, observeDesktop: desktop.ObservedThreads);
+                var liveMode = All(reopened).OfType<MenuItem>().Single(item => item.Name == "DiagnosticModeSwitch");
+                liveMode.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                var observed = liveStats.Snapshot(DateTimeOffset.UtcNow).Single().Turns.Single();
+                if (!state.Enabled || !liveMode.IsChecked || !observed.Running || !observed.Partial || observed.FirstTextMs.HasValue ||
+                    !All(reopened).OfType<TextBlock>().Any(block => block.Text == Loc.T("diagnostics.stats.desktop_live")))
+                    throw new Exception("OFF to ON must keep the saved native identity and start observing the active desktop before any relay starts."); checks++;
+                liveMode.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                if (liveStats.Snapshot(DateTimeOffset.UtcNow).Single().Turns.Single().Running)
+                    throw new Exception("Turning OFF must end the desktop observation."); checks++;
+                launcher = "foreign-launcher";
+                liveMode.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                reopened.RefreshStatistics();
+                if (liveMode.IsChecked || launcher != "foreign-launcher" ||
+                    !All(reopened).OfType<TextBlock>().Any(block => block.Text.Contains("Another program changed CODEX_CLI_PATH", StringComparison.Ordinal)))
+                    throw new Exception("A failed ON must preserve both the foreign override and the visible reason."); checks++;
+                launcher = null;
+                reopened.Close();
+            }
             var incremental = new DiagnosticStatistics(); var feed = new DiagnosticEventFeed(state, incremental);
             var feedEpoch = DateTimeOffset.UtcNow;
             string Packet(int ms, string method) => JsonSerializer.Serialize(new { at = feedEpoch.AddMilliseconds(ms), monotonicTicks = (long)ms * 10000, frequency = 10000000, data = new { kind = "native_protocol", thread = "feed-chat", turn = "feed-turn", method, status = "completed" } });

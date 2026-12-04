@@ -55,6 +55,7 @@
     "diagnostics.stats.connection": "連線設定",
     "diagnostics.stats.raw": "原始事件",
     "diagnostics.stats.live": "即時記錄中",
+    "diagnostics.stats.desktop_live": "正在即時監測回合。Codex 閒置時重新啟動即可測量請求耗時。",
     "diagnostics.stats.off_live": "已要求 OFF；現有記錄會持續到 Codex 重新啟動。",
     "diagnostics.stats.loading": "正在載入已記錄回合…",
     "diagnostics.title": "診斷中繼",

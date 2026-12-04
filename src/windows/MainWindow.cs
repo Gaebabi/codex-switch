@@ -319,7 +319,8 @@ internal sealed class MainWindow : Window
             _diagnosticInspector = new DiagnosticRelayWindow(this, _service.Installation.CliPath, home: _service.CodexHome, theme: _theme,
                 stateDirectory: System.IO.Path.Combine(_service.Vault.DirectoryPath, "diagnostic-relay"),
                 openChat: id => RuntimeLocator.OpenDesktopThread(_service.Installation.DesktopPath, id),
-                sidebarLookup: ids => NativeHistoryThreads.Sidebar(_service.CodexHome, ids), modelBadges: badges);
+                sidebarLookup: ids => NativeHistoryThreads.Sidebar(_service.CodexHome, ids), modelBadges: badges,
+                observeDesktop: _sessions.ObservedThreads);
             _diagnosticInspector.Closed += (_, _) => _diagnosticInspector = null;
             _diagnosticInspector.Closing += (window, args) =>
             {

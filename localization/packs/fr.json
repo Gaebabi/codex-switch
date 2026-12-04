@@ -55,6 +55,7 @@
     "diagnostics.stats.connection": "Réglages de connexion",
     "diagnostics.stats.raw": "Événements bruts",
     "diagnostics.stats.live": "Capture en direct",
+    "diagnostics.stats.desktop_live": "Suivi des tours en direct. Redémarrez Codex au repos pour mesurer les requêtes.",
     "diagnostics.stats.off_live": "OFF demandé ; la capture actuelle continue jusqu’au redémarrage de Codex.",
     "diagnostics.stats.loading": "Chargement des tours enregistrés…",
     "diagnostics.title": "Relais de diagnostic",

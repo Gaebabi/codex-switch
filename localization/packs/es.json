@@ -55,6 +55,7 @@
     "diagnostics.stats.connection": "Ajustes de conexión",
     "diagnostics.stats.raw": "Eventos sin procesar",
     "diagnostics.stats.live": "Registro en vivo",
+    "diagnostics.stats.desktop_live": "Supervisión de turnos en vivo. Reinicia Codex cuando esté inactivo para medir las solicitudes.",
     "diagnostics.stats.off_live": "OFF solicitado; el registro actual continúa hasta reiniciar Codex.",
     "diagnostics.stats.loading": "Cargando turnos registrados…",
     "diagnostics.title": "Relé de diagnóstico",

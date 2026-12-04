@@ -27,6 +27,7 @@ internal sealed record DiagnosticChat(string Id, IReadOnlyList<DiagnosticTurn> T
 
 internal sealed class DiagnosticStatistics
 {
+    private const string DesktopSource = "desktop-session";
     private sealed class Turn(string key, string source, string thread, string id, double start)
     {
         internal string Key = key, Thread = thread, Id = id, Status = "inProgress";
@@ -60,6 +61,7 @@ internal sealed class DiagnosticStatistics
     private readonly Dictionary<string, (double Mono, double Utc)> _clocks = new();
     private readonly HashSet<string> _knownThreads = new();
     private readonly Dictionary<string, double> _lastSeen = new();
+    private readonly Dictionary<string, Turn> _desktopActive = new(StringComparer.Ordinal);
     internal DateTimeOffset? LastHeartbeat { get; private set; }
     internal long Dropped { get; private set; }
 
@@ -78,6 +80,42 @@ internal sealed class DiagnosticStatistics
         var key = source + ":" + thread + ":" + id;
         if (!_turns.TryGetValue(key, out var turn)) _turns[key] = turn = new(key, source, thread, id, time);
         turn.Last = Math.Max(turn.Last, time); _knownThreads.Add(thread); return turn;
+    }
+
+    internal bool ObserveDesktopTurns(DateTimeOffset at, IEnumerable<(string Thread, string? Turn, bool Running, string? Status)>? snapshot)
+    {
+        var time = UtcMs(at);
+        var current = snapshot?.ToDictionary(thread => thread.Thread, StringComparer.Ordinal);
+        var changed = false;
+        foreach (var (thread, turn) in _desktopActive.ToArray())
+        {
+            var observed = current?.GetValueOrDefault(thread) ?? default;
+            if (observed.Turn == turn.Id && observed.Running) continue;
+            var status = observed.Turn == turn.Id ? observed.Status : null;
+            var completed = status is "completed" or "failed" or "interrupted";
+            turn.End = completed ? Math.Max(turn.Last, time) : turn.Last;
+            turn.Status = completed ? status! : "captureEnded";
+            _desktopActive.Remove(thread);
+            _active.Remove(ActiveKey(DesktopSource, thread));
+            changed = true;
+        }
+        if (current == null) return changed;
+        _lastSeen[DesktopSource] = time;
+        foreach (var (thread, id, running, _) in current.Values)
+        {
+            if (!running || id == null) continue;
+            if (!_desktopActive.TryGetValue(thread, out var turn))
+            {
+                var key = DesktopSource + ":" + thread + ":" + id;
+                turn = new(key, DesktopSource, thread, id, time) { SawStart = true, Partial = true };
+                _turns[key] = turn;
+                _desktopActive[thread] = turn;
+                _active[ActiveKey(DesktopSource, thread)] = key;
+                changed = true;
+            }
+            turn.Last = Math.Max(turn.Last, time);
+        }
+        return changed;
     }
 
     internal void Apply(string source, JsonElement envelope)
@@ -298,11 +336,16 @@ internal sealed class DiagnosticStatistics
     internal IReadOnlyList<DiagnosticChat> Snapshot(DateTimeOffset now, IReadOnlySet<string>? readySources = null)
     {
         var result = new List<DiagnosticTurn>();
+        bool Ready(Turn turn) => turn.Source == DesktopSource || readySources == null || readySources.Contains(turn.Source);
+        bool SupersededByDesktop(Turn turn) => !turn.SawStart && !turn.End.HasValue &&
+            _desktopActive.TryGetValue(turn.Thread, out var observation) && observation.Id == turn.Id;
+        var relayed = _turns.Values.Where(turn => turn.Source != DesktopSource && Ready(turn) && !SupersededByDesktop(turn))
+            .Select(turn => (turn.Thread, turn.Id)).ToHashSet();
         var activeRequests = _requests.Values.Where(r => r.TurnKey != null && r.Active > 0 && r.Start.HasValue).ToLookup(r => r.TurnKey!);
         var approvals = _approvals.Values.ToLookup(w => w.Turn);
         foreach (var turn in _turns.Values)
         {
-            if (readySources != null && !readySources.Contains(turn.Source)) continue;
+            if (!Ready(turn) || (turn.Source == DesktopSource ? relayed.Contains((turn.Thread, turn.Id)) : SupersededByDesktop(turn))) continue;
             var sourceSeen = _lastSeen.GetValueOrDefault(turn.Source, turn.Last);
             var live = turn.End == null && turn.SawStart && _active.GetValueOrDefault(ActiveKey(turn.Source, turn.Thread)) == turn.Key &&
                 UtcMs(now) - sourceSeen <= 5000;

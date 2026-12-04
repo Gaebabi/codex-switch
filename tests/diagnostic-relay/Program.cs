@@ -22,6 +22,15 @@ try
     state.Enable(native); Check("Repeated ON retains the original restoration receipt", state.Read().PreviousOverride == "previous-Switch-adapter");
     state.Disable(); Check("OFF removes the launch override for original bundled native discovery", current == null && !state.Enabled);
     state.Disable(); Check("Repeated OFF is idempotent", current == null);
+    var discovered = Path.Combine(root, "another-install", Path.GetFileName(native));
+    Directory.CreateDirectory(Path.GetDirectoryName(discovered)!); File.WriteAllText(discovered, "another fictional fixture");
+    var saved = state.Read();
+    Check("Desktop OFF to ON reuses the saved native path after discovery changes", state.Enable(discovered, useSavedNative: true) == native &&
+        state.Enabled && state.Read() == saved);
+    state.Disable();
+    var wrongNativeRefused = false;
+    try { state.Enable(discovered); } catch (IOException) { wrongNativeRefused = true; }
+    Check("An explicit CLI ON still refuses to replace a saved native identity", wrongNativeRefused && current == null && state.Read() == saved);
     state.Enable(native); File.Delete(native); state.Disable();
     Check("OFF still restores native discovery after an update removes the old executable", current == null && state.RequestedMode == "off_requested");
     File.WriteAllText(native, "fictional fixture");
