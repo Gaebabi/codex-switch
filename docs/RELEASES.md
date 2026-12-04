@@ -1,5 +1,9 @@
 # Binary releases
 
+## 1.45.12
+
+Windows Diagnostic Relay groups captured chats by saved projects, places subagents under their recorded parent, and shows model, reasoning effort, speed, and per-turn token counts. The inspector keeps the turn layout stable as the timer and average TPS update, and reads active sources beyond the previous sixteen-file limit. Folder measurement continues without a pause between work slices and adds a direct command for allocated-size checks. [Changes and verification](development/RELEASE_1_45_12.md)
+
 ## 1.45.11
 
 Account cards show **Sign in** and a dash when an account's login is rejected. Windows preserves file access permissions when saving Switch-owned account data, retires obsolete empty restart records, and remembers the order of account tanks. The dashboard also uses consistent Focus buttons, dismissible notices with countdown bars, and hardware meters without internal tick marks. [Changes and verification](development/RELEASE_1_45_11.md)

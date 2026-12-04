@@ -96,6 +96,14 @@ internal static class FolderContracts
                 var reads = cache.DirectoryReads;
                 Assert(FolderUsage.Scan(configuration, CancellationToken.None, cache: cache)[root][0].Bytes == expected && cache.DirectoryReads == reads);
             });
+            check("One-time folder measurement reports native allocated bytes and missing paths", () =>
+            {
+                var expected = Directory.GetFiles(directory).Sum(path => FolderUsage.Allocation(path).Bytes);
+                var measured = FolderUsage.MeasureFolder(directory, CancellationToken.None);
+                var missing = FolderUsage.MeasureFolder(Path.Combine(directory, "missing"), CancellationToken.None);
+                Assert(measured is { State: FolderState.Available, Skipped: 0 } && measured.Bytes == expected &&
+                    missing is { State: FolderState.Missing, Bytes: null });
+            });
             check("Large directories match per-file allocation across every metadata page", () =>
             {
                 var many = Path.Combine(directory, "many"); Directory.CreateDirectory(many);

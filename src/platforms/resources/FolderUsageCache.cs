@@ -24,8 +24,10 @@ internal static partial class FolderUsage
             internal readonly Stack<string> Pending = new();
             internal readonly HashSet<string> Seen = new(DriveMonitor.RootComparer);
             internal readonly uint Volume;
-            internal int Skipped; internal bool Partial, Invalidated;
-            internal Work(string path, uint volume) { Pending.Push(path); Volume = volume; }
+            internal readonly bool Incremental;
+            internal bool Invalidated;
+            internal Work(IEnumerable<string> paths, uint volume, bool incremental)
+            { foreach (var path in paths) Pending.Push(path); Volume = volume; Incremental = incremental; }
         }
         private readonly FolderScanBudget? _budget;
         private readonly FolderIndexStore? _store;
@@ -43,6 +45,7 @@ internal static partial class FolderUsage
         private readonly Dictionary<string, HashSet<string>> _byFolder = new(DriveMonitor.RootComparer);
         private readonly Dictionary<string, long> _bytes = new(DriveMonitor.RootComparer);
         private readonly Dictionary<string, long> _fileCounts = new(DriveMonitor.RootComparer);
+        private readonly Dictionary<string, int> _directorySkips = new(DriveMonitor.RootComparer), _folderSkips = new(DriveMonitor.RootComparer);
         private readonly Dictionary<string, Work> _work = new(DriveMonitor.RootComparer);
         private readonly HashSet<string> _dirty = new(DriveMonitor.RootComparer), _reset = new(DriveMonitor.RootComparer), _failed = new(DriveMonitor.RootComparer), _trusted = new(DriveMonitor.RootComparer);
         private readonly Dictionary<string, FolderReading> _readings = new(DriveMonitor.RootComparer);
@@ -50,6 +53,7 @@ internal static partial class FolderUsage
         private readonly Dictionary<string, FolderJournalCursor> _persistedCursors = new(DriveMonitor.RootComparer);
         internal int DirectoriesPerSlice { get; set; } = int.MaxValue;
         internal long DirectoryReads { get; private set; }
+        internal long DirectoryVisits { get; private set; }
         internal long RootReads { get; private set; }
         internal Cache(FolderScanBudget? budget = null, FolderIndexStore? store = null) { _budget = budget; _store = store; }
         internal T Query<T>(Func<T> query, CancellationToken cancellation)
@@ -95,6 +99,8 @@ internal static partial class FolderUsage
         }
         internal bool HasWork => _work.Count != 0 || _dirty.Count != 0 || _reset.Count != 0;
         internal bool HasSavedIndex(string folder) => _roots.ContainsKey(folder) || _readings.ContainsKey(folder);
+        internal bool NeedsBaseline(string folder) => !_readings.TryGetValue(folder, out var reading) || reading.State == FolderState.Scanning;
+        internal bool NeedsMeasurement(string folder) => !TryReuse(folder, out _);
         internal bool HasWorkFor(IEnumerable<string> folders) => folders.Any(folder => _work.ContainsKey(folder) || _dirty.Concat(_reset).Any(path => DriveMonitor.RootComparer.Equals(folder, path) || Inside(folder, path) || Inside(path, folder)));
         internal void RefreshManaged(CancellationToken cancellation)
         {
@@ -129,8 +135,23 @@ internal static partial class FolderUsage
         internal void Begin(string folder) { RootReads++; }
         internal Work? Pending(string folder) => _work.GetValueOrDefault(folder);
         internal bool NeedsRead(string path) => !_directories.ContainsKey(path) || _dirty.Contains(path);
-        internal Work Start(string folder, uint volume) { var value = new Work(folder, volume); _work[folder] = value; return value; }
+        internal Work Start(string folder, uint volume)
+        {
+            var incremental = _directories.ContainsKey(folder) && !_reset.Any(path => DriveMonitor.RootComparer.Equals(path, folder) || Inside(folder, path)) &&
+                _readings.TryGetValue(folder, out var previous) && previous.State == FolderState.Available;
+            IEnumerable<string> paths = incremental
+                ? _dirty.Where(path => DriveMonitor.RootComparer.Equals(path, folder) || Inside(folder, path)).OrderByDescending(path => path.Length)
+                : new[] { folder };
+            var work = new Work(paths, volume, incremental);
+            _work[folder] = work;
+            return work;
+        }
         internal long Bytes(string folder) => _bytes.GetValueOrDefault(folder);
+        internal (int Skipped, bool Partial) Issues(string folder)
+        {
+            var failed = _failed.Where(path => DriveMonitor.RootComparer.Equals(path, folder) || Inside(folder, path)).ToArray();
+            return (_folderSkips.GetValueOrDefault(folder) + failed.Count(path => !_directories.ContainsKey(path)), failed.Length != 0);
+        }
         internal void Trust(string folder) => _trusted.Add(folder);
     internal bool NeedsRootCheck(string folder) => !_trusted.Contains(folder);
     internal void CheckRootOnRead(string folder) => _trusted.Remove(folder);
@@ -151,7 +172,12 @@ internal static partial class FolderUsage
                 return;
             }
             while (!_directories.ContainsKey(path) && !DriveMonitor.RootComparer.Equals(path, folder)) path = Path.GetDirectoryName(path)!;
-            _dirty.Add(path); Put(FolderIndexStore.DirtyKind, path, true);
+            if (_dirty.Add(path))
+            {
+                if (_work.TryGetValue(folder, out var work) && (work.Seen.Remove(path) || work.Incremental))
+                    work.Pending.Push(path);
+                Put(FolderIndexStore.DirtyKind, path, true);
+            }
         }
         internal void Invalidate(string drive, FolderJournalChange change)
         {
@@ -179,14 +205,23 @@ internal static partial class FolderUsage
         {
             _reset.Add(path); Put(FolderIndexStore.ResetKind, path, true);
             foreach (var directory in _directories.Keys.Where(p => DriveMonitor.RootComparer.Equals(p, path) || Inside(path, p)).ToArray()) RemoveDirectory(directory);
+            _knownDirectories.RemoveWhere(p => DriveMonitor.RootComparer.Equals(p, path) || Inside(path, p));
+            _failed.RemoveWhere(p => DriveMonitor.RootComparer.Equals(p, path) || Inside(path, p));
             foreach (var pair in _work.Where(p => DriveMonitor.RootComparer.Equals(p.Key, path) || Inside(p.Key, path) || Inside(path, p.Key)).ToArray())
                 if (invalidateWork) { pair.Value.Invalidated = true; _work.Remove(pair.Key); }
                 else pair.Value.Seen.RemoveWhere(p => DriveMonitor.RootComparer.Equals(path, p) || Inside(path, p));
+            if (invalidateWork && Folder(path) is string folder && Inside(folder, path) && Path.GetDirectoryName(path) is string parent)
+                Invalidate(parent);
         }
         private void RemoveDirectory(string path)
         {
             if (!_directories.Remove(path, out var entries)) return;
-            RemoveReferences(path, entries); var folder = Folder(path); if (folder != null) _byFolder[folder].Remove(path);
+            RemoveReferences(path, entries);
+            if (Folder(path) is string folder)
+            {
+                _byFolder[folder].Remove(path);
+                if (_directorySkips.Remove(path, out var skipped)) _folderSkips[folder] -= skipped;
+            }
             _dirty.Remove(path); _failed.Remove(path); Delete(FolderIndexStore.DirectoryKind, path); Delete(FolderIndexStore.DirtyKind, path);
             foreach (var id in _directoryIds.Where(p => DriveMonitor.RootComparer.Equals(p.Value, path) || Inside(path, p.Value)).Select(p => p.Key).ToArray())
             { _knownDirectories.Remove(_directoryIds[id]); _directoryIds.Remove(id); }
@@ -198,7 +233,7 @@ internal static partial class FolderUsage
             _roots[path] = new(volume, id); _directoryIds[new(Path.GetPathRoot(path)!.ToUpperInvariant(), volume, id)] = path; _knownDirectories.Add(path);
             if (previous != _roots[path]) Put(FolderIndexStore.RootKind, path, _roots[path]);
         }
-        internal void Visit(string folder, string directory) { }
+        internal void Visit() => DirectoryVisits++;
         internal bool KnownDirectory(string path) => _knownDirectories.Contains(path);
         private FileKey Key(string directory, FolderEntry entry) => new(Path.GetPathRoot(directory)!.ToUpperInvariant(), entry.Volume, entry.Id);
         private void Allocation(FileKey key, long bytes, string directory)
@@ -256,17 +291,28 @@ internal static partial class FolderUsage
             if (_directories.TryGetValue(directory, out var old)) RemoveReferences(directory, old);
             _directories[directory] = entries; _byFolder[folder].Add(directory);
             var failed = false;
+            var skipped = 0;
             foreach (var entry in entries)
             {
                 failed |= entry.Failed;
-                if ((entry.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory && entry.Id != 0)
-                { _directoryIds[new(Path.GetPathRoot(directory)!.ToUpperInvariant(), entry.Volume, entry.Id)] = entry.Path; _knownDirectories.Add(entry.Path); }
+                if (entry.Failed || (entry.Attributes & FileAttributes.ReparsePoint) != 0) skipped++;
+                if ((entry.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory)
+                {
+                    _knownDirectories.Add(entry.Path);
+                    if (entry.Id != 0) _directoryIds[new(Path.GetPathRoot(directory)!.ToUpperInvariant(), entry.Volume, entry.Id)] = entry.Path;
+                }
                 if (!entry.Resolved || entry.Failed) continue;
                 var key = Key(directory, entry);
                 if (!_files.TryGetValue(key, out var file)) _files[key] = file = new() { Bytes = entry.Bytes!.Value, Directory = directory };
                 Reference(file, folder, 1);
                 if (file.FirstDirectory == null) file.FirstDirectory = directory;
                 else if (!DriveMonitor.RootComparer.Equals(file.FirstDirectory, directory)) (file.OtherDirectories ??= new(DriveMonitor.RootComparer)).Add(directory);
+            }
+            if (_directorySkips.Remove(directory, out var previousSkips)) _folderSkips[folder] -= previousSkips;
+            if (skipped != 0)
+            {
+                _directorySkips[directory] = skipped;
+                _folderSkips[folder] = _folderSkips.GetValueOrDefault(folder) + skipped;
             }
             if (_dirty.Remove(directory)) Delete(FolderIndexStore.DirtyKind, directory);
             if (failed) _failed.Add(directory); else _failed.Remove(directory);
@@ -312,11 +358,18 @@ internal static partial class FolderUsage
             if (++_writes % 64 == 0) Flush();
             return fresh;
         }
-        internal void FailDirectory(string path) { foreach (var child in _directories.Keys.Where(p => DriveMonitor.RootComparer.Equals(path, p) || Inside(path, p)).ToArray()) RemoveDirectory(child); _dirty.Remove(path); _failed.Add(path); }
-        internal void RetryPartial()
+        internal void FailDirectory(string path)
         {
-            foreach (var directory in _failed.ToArray()) Invalidate(directory);
-            foreach (var row in _readings.Values.Where(r => r.State == FolderState.Partial))
+            foreach (var child in _directories.Keys.Where(p => DriveMonitor.RootComparer.Equals(path, p) || Inside(path, p)).ToArray()) RemoveDirectory(child);
+            if (_dirty.Remove(path)) Delete(FolderIndexStore.DirtyKind, path);
+            _failed.RemoveWhere(child => Inside(path, child));
+            _failed.Add(path);
+        }
+        internal void RetryPartial(string root)
+        {
+            bool OnDrive(string path) => DriveMonitor.RootComparer.Equals(Path.GetPathRoot(path), root);
+            foreach (var directory in _failed.Where(OnDrive).ToArray()) Invalidate(directory);
+            foreach (var row in _readings.Values.Where(r => r.State == FolderState.Partial && OnDrive(r.Path)))
                 foreach (var path in _directoryIds.Values.Where(p => (DriveMonitor.RootComparer.Equals(p, row.Path) || Inside(row.Path, p)) && !_directories.ContainsKey(p)).ToArray()) Invalidate(path);
         }
         internal void Complete(DrivePreference[] preferences, Dictionary<string, FolderReading[]> readings, CancellationToken cancellation)

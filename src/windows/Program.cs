@@ -5,6 +5,7 @@ using System.IO.Pipes;
 using System.Linq;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -92,6 +93,15 @@ internal static class Program
         try
         {
             if (arguments.Length == 2 && arguments[0] == "--enable-folder-index") return WindowsFolderJournal.Enable(arguments[1]);
+            if (arguments is ["--measure-folder", var folder, "--verify-readonly", var report])
+            {
+                var reading = FolderUsage.MeasureFolder(folder, CancellationToken.None);
+                File.WriteAllText(report, JsonSerializer.Serialize(new
+                {
+                    path = reading.Path, allocatedBytes = reading.Bytes, state = reading.State.ToString(), skipped = reading.Skipped
+                }));
+                return reading.State == FolderState.Available ? 0 : 2;
+            }
             var options = Options.Parse(arguments);
             if (options.UiEvidenceDirectory != null) return NativeUiEvidence.Run(options.UiEvidenceDirectory);
             if (options.CpuSensorReportPath != null) return CpuTemperatureDiagnostics.VerifyAsync(options.CpuSensorReportPath).GetAwaiter().GetResult();

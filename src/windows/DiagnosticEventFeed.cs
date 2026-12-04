@@ -45,17 +45,21 @@ internal sealed class DiagnosticEventFeed(RelayInstallation installation, Diagno
             if (_recentEvents.Count > 60) _recentEvents.RemoveRange(0, _recentEvents.Count - 60);
         }
     }
-    internal async Task Read(CancellationToken cancellation)
+    internal async Task<bool> Read(CancellationToken cancellation)
     {
         var budget = 4 * 1024 * 1024;
-        Loading = false;
+        var sourceBudget = 0;
+        var readyChanged = false;
         var buffer = new byte[65536];
+        var pending = new List<(string Current, string? Previous)>();
         foreach (var current in installation.EventFiles())
         {
+            cancellation.ThrowIfCancellationRequested();
             var previous = current + ".previous";
-            if (File.Exists(previous))
+            var info = new FileInfo(previous);
+            if (info.Exists)
             {
-                var info = new FileInfo(previous); var signature = (info.Length, info.LastWriteTimeUtc.Ticks);
+                var signature = (info.Length, info.LastWriteTimeUtc.Ticks);
                 if (!_rotations.TryGetValue(current, out var oldSignature) || oldSignature != signature)
                 {
                     if (_cursors.TryGetValue(current, out var moved)) { _cursors[previous] = moved; _cursors[current] = new(); }
@@ -63,28 +67,43 @@ internal sealed class DiagnosticEventFeed(RelayInstallation installation, Diagno
                     _rotations[current] = signature;
                 }
             }
-            if (File.Exists(previous) && !await ReadFile(previous, current).ConfigureAwait(false) ||
-                !await ReadFile(current, current).ConfigureAwait(false))
-            {
-                Loading = true;
-                break;
-            }
-            ReadySources.Add(current);
+            pending.Add((current, info.Exists ? previous : null));
         }
+        while (pending.Count != 0 && budget > 0)
+        {
+            var roundBudget = budget;
+            var remaining = new List<(string Current, string? Previous)>();
+            for (var i = 0; i < pending.Count; i++)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var (current, previous) = pending[i];
+                var before = budget;
+                sourceBudget = Math.Min(budget, Math.Max(1, budget / (pending.Count - i)));
+                if ((previous == null || await ReadFile(previous, current).ConfigureAwait(false)) &&
+                    await ReadFile(current, current).ConfigureAwait(false))
+                    readyChanged |= ReadySources.Add(current) || budget != before;
+                else
+                    remaining.Add((current, previous));
+            }
+            pending = remaining;
+            if (budget == roundBudget) break;
+        }
+        Loading = pending.Count != 0;
+        return readyChanged;
 
         async Task<bool> ReadFile(string path, string source)
         {
             if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("Diagnostic event links are not supported.");
             if (!_cursors.TryGetValue(path, out var cursor)) _cursors[path] = cursor = new();
             if (cursor.Offset == new FileInfo(path).Length) return true;
-            if (budget <= 0) return false;
+            if (sourceBudget <= 0) return false;
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, true);
             if (file.Length < cursor.Offset) { cursor.Offset = 0; cursor.Pending.SetLength(0); cursor.Oversized = false; }
             file.Position = cursor.Offset;
             int count;
-            while (budget > 0 && (count = await file.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, budget)), cancellation).ConfigureAwait(false)) != 0)
+            while (sourceBudget > 0 && (count = await file.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, sourceBudget)), cancellation).ConfigureAwait(false)) != 0)
             {
-                cursor.Offset += count; budget -= count;
+                cursor.Offset += count; sourceBudget -= count; budget -= count;
                 for (var i = 0; i < count; i++)
                 {
                     if (buffer[i] == 10)

@@ -20,7 +20,14 @@ internal sealed class RelayInstallation
     private string Receipt => Path.Combine(_directory, "installation.json");
     internal string Events => Path.Combine(_directory, "events.jsonl");
     internal string NewEvents() => Path.Combine(_directory, "events-" + Environment.ProcessId + "-" + Guid.NewGuid().ToString("N") + ".jsonl");
-    internal string[] EventFiles() => Directory.Exists(_directory) ? Directory.GetFiles(_directory, "events*.jsonl").OrderByDescending(File.GetLastWriteTimeUtc).Take(16).ToArray() : Array.Empty<string>();
+    internal string[] EventFiles()
+    {
+        if (!Directory.Exists(_directory)) return Array.Empty<string>();
+        // Running relays flush resource samples throughout the session, even between inference calls.
+        var liveCutoff = DateTime.UtcNow.AddSeconds(-10);
+        return new DirectoryInfo(_directory).EnumerateFiles("events*.jsonl").OrderByDescending(file => file.LastWriteTimeUtc)
+            .TakeWhile((file, index) => index < 16 || file.LastWriteTimeUtc >= liveCutoff).Select(file => file.FullName).ToArray();
+    }
     internal bool Enabled => File.Exists(Receipt) && Same(_get(), Read().RelayExecutable);
     internal string RequestedMode
     {
@@ -121,29 +128,28 @@ internal sealed class RelayInstallation
             throw new IOException("The paired model backend and diagnostic relay must use the same native executable, home and data directory.");
         return backend;
     }
-    internal void Enable(string native)
+    internal string Enable(string native, bool useSavedNative = false)
     {
-        native = Path.GetFullPath(native);
         var nativeHome = Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
         if (_home != null && !Same(Path.GetFullPath(_home), Path.GetFullPath(nativeHome)))
             throw new IOException("This custom home differs from the native launch environment. Align CODEX_HOME before enabling; native OFF must preserve the same home without an adapter.");
-        if (!File.Exists(native) || !Path.GetFileName(native).Equals(OperatingSystem.IsWindows() ? "codex.exe" : "codex", StringComparison.OrdinalIgnoreCase) || Same(native, _executable))
-            throw new IOException("Select the original codex executable, not a Switch adapter.");
         PrivateDirectory(_directory);
         using var lease = new FileStream(Path.Combine(_directory, "installation.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        BindStorage();
+        var saved = File.Exists(Receipt) ? Read() : null;
+        native = Path.GetFullPath(useSavedNative && saved != null ? saved.NativeExecutable : native);
+        if (!File.Exists(native) || !Path.GetFileName(native).Equals(OperatingSystem.IsWindows() ? "codex.exe" : "codex", StringComparison.OrdinalIgnoreCase) || Same(native, _executable))
+            throw new IOException("Select the original codex executable, not a Switch adapter.");
         var previous = _get();
-        InstallationReceipt receipt;
-        if (File.Exists(Receipt))
+        var receipt = saved ?? new InstallationReceipt(native, _executable, previous, _home);
+        if (saved != null)
         {
-            receipt = Read();
             if (!Same(receipt.NativeExecutable, native) || !Same(receipt.RelayExecutable, _executable) || !Same(receipt.CodexHome, _home)) throw new IOException("Installation identity changed; retain the original installation for recovery.");
             if (previous != null && !Same(previous, native) && !Same(previous, receipt.RelayExecutable) && !Same(previous, receipt.PreviousOverride)) throw new IOException("Another program changed CODEX_CLI_PATH; no settings were changed.");
         }
-        else
+        _ = PairedBackend(receipt);
+        BindStorage();
+        if (saved == null)
         {
-            receipt = new(native, _executable, previous, _home);
-            _ = PairedBackend(receipt);
             // Commit recovery information before publishing the override.
             var staging = Receipt + "." + Guid.NewGuid().ToString("N");
             try
@@ -153,9 +159,9 @@ internal sealed class RelayInstallation
             }
             finally { if (File.Exists(staging)) File.Delete(staging); }
         }
-        _ = PairedBackend(receipt);
         _set(receipt.RelayExecutable);
         if (!Enabled) throw new IOException("The launch override was not saved.");
+        return native;
     }
 
     internal void Disable()

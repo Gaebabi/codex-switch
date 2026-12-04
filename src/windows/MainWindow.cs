@@ -317,9 +317,10 @@ internal sealed class MainWindow : Window
                     new(model.UpstreamId, DiagnosticModelBadge.IsHuggingFace(provider.BaseUrl)))))
                 .ToDictionary(pair => pair.Key, pair => pair.Value);
             _diagnosticInspector = new DiagnosticRelayWindow(this, _service.Installation.CliPath, home: _service.CodexHome, theme: _theme,
-                titleLookup: ids => NativeHistoryThreads.Titles(_service.CodexHome, ids), stateDirectory: System.IO.Path.Combine(_service.Vault.DirectoryPath, "diagnostic-relay"),
+                stateDirectory: System.IO.Path.Combine(_service.Vault.DirectoryPath, "diagnostic-relay"),
                 openChat: id => RuntimeLocator.OpenDesktopThread(_service.Installation.DesktopPath, id),
-                sidebarLookup: ids => NativeHistoryThreads.Sidebar(_service.CodexHome, ids), modelBadges: badges);
+                sidebarLookup: ids => NativeHistoryThreads.Sidebar(_service.CodexHome, ids), modelBadges: badges,
+                observeDesktop: _sessions.ObservedThreads);
             _diagnosticInspector.Closed += (_, _) => _diagnosticInspector = null;
             _diagnosticInspector.Closing += (window, args) =>
             {
