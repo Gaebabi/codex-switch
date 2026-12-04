@@ -1,5 +1,11 @@
 # Dependency review — issue83
 
+## Integration with 1.45.12
+
+The integration preserves the original heads of PRs #162, #164, #188, #195, #196, #197 and #198. The two System.Management PRs agree on the same hardware package change. The second also updates the Windows process-discovery project. [System.Management 11.0.0](https://www.nuget.org/packages/System.Management/11.0.0) ships a .NET 10 target, and both [Avalonia Desktop](https://www.nuget.org/packages/Avalonia.Desktop/12.2.1) and [Fluent](https://www.nuget.org/packages/Avalonia.Themes.Fluent/12.2.1) use the same 12.2.1 version. The verified [setup-dotnet 6.1.0](https://github.com/actions/setup-dotnet/releases/tag/v6.1.0) commit retains the Node 24 runner and explicit .NET 10 SDK request. [PyYAML 6.0.4](https://pypi.org/project/PyYAML/6.0.4/) supports the workflow's Python 3.12.
+
+The [Codex CLI 0.172.0 release](https://github.com/openai/codex/releases/tag/rust-v0.172.0) and all seven locked npm entries match the official registry. The tagged initialization schema and the declared credential-policy fields used by Switch match the previous reviewed version. The effective configuration still needs a runtime check for the credential-store extension. Accept the exact 0.172.0 version and retain the existing home, operating system, client identity and credential-policy checks. The hosted Linux x64 and ARM64 jobs must each exercise all 16 native terminal contracts with 0.172.0 before promotion.
+
 ## Current integration — issue125
 
 Source1.42.7 preserves original PR122/setup-python7.1.0, PR123/official CI CLI0.164.0 and PR124/System.Management10.0.14 heads. [The CLI release](https://github.com/openai/codex/releases/tag/rust-v0.164.0) and all seven wrapper/native npm entries match exact official tarball URLs and SRI. The actual prior native failure is an unreviewed initialization-version refusal, not evidence that checks should be skipped. Tagged0.163.0/0.164.0 initialization schemas and selected configuration/managed credential definitions match; credential-store additional-properties still requires real effective-policy verification. Only exact0.164.0 is added.0.163.1/0.164.1/0.165.0 and wrong home/OS/family/client remain refused; the desktop checksum manifest and production credential/workspace parser are unchanged.

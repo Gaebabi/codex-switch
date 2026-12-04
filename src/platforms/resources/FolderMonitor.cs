@@ -31,7 +31,7 @@ internal sealed class FolderMonitor : IAsyncDisposable
     private Task? _run;
     private long _journalProbes;
     private int _version;
-    private bool _active = true, _needsMeasurement = true;
+    private bool _active = true, _connectWatchers = true;
     private string? _measuringRoot;
     internal FolderMonitor(string? indexDirectory = null, Func<string, FolderJournalStatus>? probeJournal = null)
     { _indexDirectory = indexDirectory; _probeJournal = probeJournal ?? WindowsFolderJournal.Probe; _cache = new(_budget); }
@@ -46,7 +46,8 @@ internal sealed class FolderMonitor : IAsyncDisposable
     {
         lock (_sync)
         {
-            _scan?.Cancel(); _configuration = preferences; _version++; _dirty.Clear(); _reset.Clear(); _refresh.Clear(); _rebuild.Clear(); _checkRoots.Clear(); _changedItems.Clear(); _needsMeasurement = true;
+            _scan?.Cancel(); _configuration = preferences; _version++; _dirty.Clear(); _reset.Clear(); _refresh.Clear(); _rebuild.Clear(); _checkRoots.Clear(); _changedItems.Clear(); _connectWatchers = true;
+            _measuringRoot = null;
             var previous = _current;
             _current = preferences.ToDictionary(p => p.Root, p => (p.Folders ?? Array.Empty<FolderPreference>()).Select(folder =>
             {
@@ -67,8 +68,11 @@ internal sealed class FolderMonitor : IAsyncDisposable
         lock (_sync)
         {
             if (_active == active || _stop.IsCancellationRequested) return;
-            _active = active; _needsMeasurement = true; if (!active) _scan?.Cancel(); Signal();
+            _active = active; _connectWatchers = true;
+            if (!active) { _measuringRoot = null; _scan?.Cancel(); }
+            Signal();
         }
+        Changed?.Invoke();
     }
     private void Signal() { if (_changed.CurrentCount == 0) _changed.Release(); }
     private void Invalidate(int version, string path, FolderChange change)
@@ -92,7 +96,10 @@ internal sealed class FolderMonitor : IAsyncDisposable
         var journal = new Dictionary<string, FolderJournalStatus>(DriveMonitor.RootComparer);
         var lastCheckpoint = Stopwatch.GetTimestamp();
         var loadManaged = true;
-        var cache = _cache; var cachedVersion = -1; var retry = false; var indexFaulted = false;
+        var cache = _cache; var cachedVersion = -1; var indexFaulted = false;
+        string? measuringDrive = null;
+        var showActivity = false;
+        var requested = new HashSet<string>(DriveMonitor.RootComparer);
         try
         {
             while (!_stop.IsCancellationRequested)
@@ -111,6 +118,7 @@ internal sealed class FolderMonitor : IAsyncDisposable
                     }
                     if (cachedVersion != version)
                     {
+                        measuringDrive = null; requested.Clear();
                         foreach (var watch in watches) watch.Dispose(); watches.Clear(); cache.Flush(); journal.Clear();
                         if (_indexDirectory != null && preferences.Any(p => p.Folders?.Length > 0)) store ??= new(_indexDirectory);
                         if (store != null)
@@ -133,11 +141,11 @@ internal sealed class FolderMonitor : IAsyncDisposable
                         Changed?.Invoke();
                     }
                     if (!active) { await _changed.WaitAsync(_stop.Token); continue; }
-                    string[] dirty, reset, rebuild, refresh, checkRoots, changedItems; bool pending; CancellationTokenSource scan;
+                    string[] dirty, reset, rebuild, refresh, checkRoots, changedItems; bool connectWatchers; CancellationTokenSource scan;
                     lock (_sync)
                     {
                         if (!_active || version != _version) continue;
-                        _changed.Wait(0); pending = _needsMeasurement; _needsMeasurement = false;
+                        _changed.Wait(0); connectWatchers = _connectWatchers; _connectWatchers = false;
                         dirty = _dirty.ToArray(); reset = _reset.ToArray(); rebuild = _rebuild.ToArray(); refresh = _refresh.ToArray();
                         checkRoots = _checkRoots.ToArray(); _checkRoots.Clear();
                         changedItems = _changedItems.ToArray(); _changedItems.Clear();
@@ -149,6 +157,8 @@ internal sealed class FolderMonitor : IAsyncDisposable
                     try
                     {
                         var recheck = reset.Select(path => Path.GetPathRoot(path)!).Concat(rebuild).Concat(refresh).ToHashSet(DriveMonitor.RootComparer);
+                        requested.UnionWith(rebuild);
+                        requested.UnionWith(refresh);
                         var changedDirectories = dirty.ToHashSet(DriveMonitor.RootComparer);
                         // Windows can emit Changed for directory metadata during enumeration. Only structural
                         // directory events and changes to non-directory entries invalidate a listing.
@@ -159,8 +169,8 @@ internal sealed class FolderMonitor : IAsyncDisposable
                         foreach (var watch in watches)
                         {
                             scan.Token.ThrowIfCancellationRequested();
-                            if (!watch.Available && (loadManaged || pending || retry || reset.Contains(watch.Path, DriveMonitor.RootComparer)
-                                || refresh.Contains(Path.GetPathRoot(watch.Path)!, DriveMonitor.RootComparer))) _budget.Query(watch.Connect, scan.Token);
+                            if (!watch.Available && (loadManaged || connectWatchers || recheck.Contains(Path.GetPathRoot(watch.Path)!)))
+                                _budget.Query(watch.Connect, scan.Token);
                         }
                         if (loadManaged) { cache.RefreshManaged(scan.Token); loadManaged = false; }
                         // Establish the watchers before reading the cursor so work arriving after it remains observable.
@@ -168,8 +178,7 @@ internal sealed class FolderMonitor : IAsyncDisposable
                             foreach (var drive in preferences.Where(p => p.Folders?.Length > 0))
                             {
                                 if (journal.TryGetValue(drive.Root, out var known) && !recheck.Contains(drive.Root) &&
-                                    !(known.Access == FolderIndexAccess.Ready && changed.Contains(drive.Root)) &&
-                                    !(retry && known.Access == FolderIndexAccess.Unavailable)) continue;
+                                    !(known.Access == FolderIndexAccess.Ready && changed.Contains(drive.Root))) continue;
                                 var status = _budget.Query(() =>
                                 {
                                     Interlocked.Increment(ref _journalProbes);
@@ -198,35 +207,55 @@ internal sealed class FolderMonitor : IAsyncDisposable
                                 store == null || !journal.TryGetValue(Path.GetPathRoot(path)!, out var source) || source.Access != FolderIndexAccess.Ready) cache.Reset(path);
                         foreach (var root in rebuild)
                             foreach (var folder in preferences.Where(p => DriveMonitor.RootComparer.Equals(p.Root, root)).SelectMany(p => p.Folders ?? Array.Empty<FolderPreference>())) cache.Reset(folder.Path);
+                        foreach (var root in refresh) cache.RetryPartial(root);
                         foreach (var path in checkRoots) cache.CheckRootOnRead(path);
                         appliedChanges = true;
-                        if (retry) cache.RetryPartial();
-                        var allowed = preferences.Where(p => store == null || !journal.TryGetValue(p.Root, out var access) || access.Access == FolderIndexAccess.Ready ||
-                            access.Access == FolderIndexAccess.Unsupported && (affected.Contains(p.Root) ||
-                                p.Folders!.Any(f => !cache.HasSavedIndex(f.Path)) || cache.HasWorkFor(p.Folders!.Select(f => f.Path)))).ToArray();
-                        var allowedRoots = allowed.Select(p => p.Root).ToHashSet(DriveMonitor.RootComparer);
-                        var paths = allowed.SelectMany(p => p.Folders ?? Array.Empty<FolderPreference>()).Select(p => p.Path).ToArray();
-                        var measure = pending || affected.Count > 0 || cache.HasWorkFor(paths) || retry && allowed.Any(p => cache.Saved(p.Root).Any(r => r.State == FolderState.Partial));
-                        if (measure && paths.Length > 0)
+                        bool CanMeasure(DrivePreference drive)
                         {
-                            FolderUsage.Scan(allowed, scan.Token, measured: (root, reading) =>
+                            if (drive.Folders is not { Length: > 0 } folders) return false;
+                            if (store == null || !journal.TryGetValue(drive.Root, out var access) || access.Access == FolderIndexAccess.Ready) return true;
+                            return access.Access == FolderIndexAccess.Unsupported && (affected.Contains(drive.Root) ||
+                                folders.Any(folder => cache.NeedsBaseline(folder.Path)) || cache.HasWorkFor(folders.Select(folder => folder.Path)));
+                        }
+                        var allowed = preferences.Where(CanMeasure).ToArray();
+                        var allowedRoots = allowed.Select(p => p.Root).ToHashSet(DriveMonitor.RootComparer);
+                        bool HasWork(DrivePreference drive) => drive.Folders!.Any(folder => cache.NeedsMeasurement(folder.Path));
+                        var jobs = allowed.Where(HasWork).ToArray();
+                        var job = jobs.FirstOrDefault(drive => DriveMonitor.RootComparer.Equals(drive.Root, measuringDrive)) ??
+                            jobs.FirstOrDefault(drive => requested.Contains(drive.Root)) ?? jobs.FirstOrDefault();
+                        if (job != null)
+                        {
+                            if (!DriveMonitor.RootComparer.Equals(measuringDrive, job.Root))
+                            {
+                                SetMeasuringRoot(null, version);
+                                measuringDrive = job.Root;
+                                showActivity = requested.Contains(job.Root) || job.Folders!.Any(folder => cache.NeedsBaseline(folder.Path));
+                            }
+                            FolderUsage.Scan(new[] { job }, scan.Token, measured: (root, reading) =>
                             {
                                 var progress = cache.Progress(root);
                                 lock (_sync)
                                     if (version == _version)
                                     {
-                                        _current[root] = _current[root].Select(row => DriveMonitor.RootComparer.Equals(row.Path, reading.Path) ? reading : row).ToArray();
+                                        _current[root] = _current[root].Select(row => DriveMonitor.RootComparer.Equals(row.Path, reading.Path) ? Display(row, reading) : row).ToArray();
                                         if (_status.TryGetValue(root, out var previous)) _status[root] = previous with { Directories = progress.Directories, Files = progress.Files };
                                     }
                                 Changed?.Invoke();
                             }, cache: cache, activity: (root, measuring) =>
                             {
-                                lock (_sync) _measuringRoot = measuring ? root : null;
-                                Changed?.Invoke();
+                                if (measuring && showActivity) SetMeasuringRoot(root, version);
                             });
                             cache.Configure(preferences);
+                            if (!HasWork(job))
+                            {
+                                requested.Remove(job.Root);
+                                measuringDrive = null;
+                                SetMeasuringRoot(null, version);
+                            }
                         }
-                        continueWork = cache.HasWorkFor(paths) || allowed.Any(p => cache.Saved(p.Root).Any(r => r.State == FolderState.Scanning));
+                        var pendingRoots = allowed.Where(HasWork).Select(drive => drive.Root).ToArray();
+                        continueWork = pendingRoots.Length != 0;
+                        requested.IntersectWith(pendingRoots);
                         if (store?.HasChanges == true && (!continueWork || Stopwatch.GetElapsedTime(lastCheckpoint) >= TimeSpan.FromSeconds(1)))
                         {
                             cache.Flush(); cache.RefreshManaged(scan.Token); lastCheckpoint = Stopwatch.GetTimestamp();
@@ -238,12 +267,17 @@ internal sealed class FolderMonitor : IAsyncDisposable
                                 {
                                     var source = journal.GetValueOrDefault(preference.Root);
                                     var saved = cache.Saved(preference.Root);
-                                    if (store != null && source?.Access != FolderIndexAccess.Ready)
-                                        _current[preference.Root] = saved.Select(row => row.State == FolderState.Scanning && allowedRoots.Contains(preference.Root) ? row
-                                            : row with { State = row.Bytes.HasValue ? FolderState.Cached : row.State == FolderState.Scanning ? FolderState.Unavailable : row.State }).ToArray();
-                                    else if (measure) _current[preference.Root] = saved.Select(row =>
-                                        row.State == FolderState.Available && watches.Any(w => DriveMonitor.RootComparer.Equals(w.Path, row.Path) && !w.Available)
-                                            ? row with { State = FolderState.Partial, Skipped = row.Skipped + 1 } : row).ToArray();
+                                    if (store != null && !allowedRoots.Contains(preference.Root) && source?.Access != FolderIndexAccess.Ready)
+                                        _current[preference.Root] = saved.Select(row => row with
+                                        { State = row.Bytes.HasValue ? FolderState.Cached : row.State == FolderState.Scanning ? FolderState.Unavailable : row.State }).ToArray();
+                                    else if (job != null && DriveMonitor.RootComparer.Equals(preference.Root, job.Root))
+                                    {
+                                        var previous = _current[preference.Root].ToDictionary(row => row.Path, DriveMonitor.RootComparer);
+                                        _current[preference.Root] = saved.Select(row => Display(previous.GetValueOrDefault(row.Path),
+                                            row.State == FolderState.Available && source?.Access == FolderIndexAccess.Unsupported ? row with { State = FolderState.Cached }
+                                            : row.State == FolderState.Available && watches.Any(w => DriveMonitor.RootComparer.Equals(w.Path, row.Path) && !w.Available)
+                                                ? row with { State = FolderState.Partial, Skipped = row.Skipped + 1 } : row)).ToArray();
+                                    }
                                     if (store != null)
                                     {
                                         var progress = cache.Progress(preference.Root);
@@ -258,7 +292,7 @@ internal sealed class FolderMonitor : IAsyncDisposable
                     {
                         lock (_sync)
                         {
-                            _needsMeasurement = true;
+                            _connectWatchers = true;
                             if (!appliedChanges && version == _version)
                             {
                                 _dirty.UnionWith(dirty); _reset.UnionWith(reset); _rebuild.UnionWith(rebuild); _refresh.UnionWith(refresh);
@@ -269,12 +303,16 @@ internal sealed class FolderMonitor : IAsyncDisposable
                     }
                     finally
                     {
-                        lock (_sync) { _measuringRoot = null; _scan = null; scan.Dispose(); }
-                        Changed?.Invoke();
+                        lock (_sync) { _scan = null; scan.Dispose(); }
+                        if (!continueWork || measuringDrive == null) SetMeasuringRoot(null, version);
                     }
-                    var signaled = await _changed.WaitAsync(continueWork ? TimeSpan.FromMilliseconds(250) : TimeSpan.FromSeconds(60), _stop.Token);
-                    retry = !signaled && !continueWork;
-                    if (signaled) await Task.Delay(TimeSpan.FromSeconds(2), _stop.Token);
+                    if (continueWork)
+                    {
+                        await Task.Yield();
+                        continue;
+                    }
+                    await _changed.WaitAsync(_stop.Token);
+                    await Task.Delay(TimeSpan.FromSeconds(2), _stop.Token);
                 }
                 catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
                 {
@@ -297,6 +335,19 @@ internal sealed class FolderMonitor : IAsyncDisposable
                 { PublishFailure(_configuration, error); store?.Discard(); }
             }
         }
+    }
+    private static FolderReading Display(FolderReading? previous, FolderReading measured) =>
+        measured.State == FolderState.Scanning && previous is { Bytes: not null, State: not FolderState.Scanning }
+            ? previous with { State = FolderState.Cached } : measured;
+
+    private void SetMeasuringRoot(string? root, int version)
+    {
+        lock (_sync)
+        {
+            if (version != _version || DriveMonitor.RootComparer.Equals(root, _measuringRoot)) return;
+            _measuringRoot = _active ? root : null;
+        }
+        Changed?.Invoke();
     }
     private void PublishFailure(DrivePreference[] preferences, Exception error)
     {

@@ -50,11 +50,13 @@ internal static class StatisticsContracts
         var usage = new { kind = "native_token_usage", thread = "chat-a", turn = "turn-a", last = new { inputTokens = 100, outputTokens = 20, cachedInputTokens = 80, reasoningOutputTokens = 0 }, total = new { totalTokens = 120 } };
         Emit(8001, usage); Emit(8002, usage);
         Native(10000, "chat-a", "turn-a", "turn/completed", status: "completed");
+        Emit(10990, new { kind = "native_protocol", thread = "chat-b", method = "turn/start", direction = "client_to_native", rpcId = "ultra-start", effort = "ultra" });
         Native(11000, "chat-b", "turn-b", "turn/started");
+        Emit(11001, new { kind = "native_protocol", turn = "turn-b", method = "turn/start", direction = "native_to_client", rpcId = "ultra-start" });
         Emit(11100, new { kind = "request", id = "request-b", clientRequestId = "chat-b", transport = "websocket", method = "GET" });
         Emit(11200, new { kind = "headers", id = "request-b", status = 101 });
-        Emit(11300, new { kind = "partial_metadata", id = "request-b", type = "response.create", model = "gpt-6-astra", serviceTier = "ultrafast" });
-        Native(12000, "chat-a", "turn-retry", "turn/started");
+        Emit(11300, new { kind = "partial_metadata", direction = "request_metadata", id = "request-b", type = "response.create", model = "gpt-6-astra", serviceTier = "ultrafast", effort = "xhigh" });
+        Emit(12000, new { kind = "native_protocol", thread = "chat-a", turn = "turn-retry", method = "turn/started", model = "gpt-6.1-sol", serviceTier = "default" });
         Emit(12100, new { kind = "request", id = "request-retry", clientRequestId = "chat-a", transport = "websocket", method = "GET" });
         Emit(12500, new { kind = "headers", id = "request-retry", status = 429 });
         Native(18000, "chat-a", "turn-retry", "turn/completed", status: "failed");
@@ -66,14 +68,64 @@ internal static class StatisticsContracts
     {
         var count = 0;
         void Check(bool value, string name) { if (!value) throw new Exception(name); count++; }
+        var desktop = new DiagnosticStatistics(); var observedAt = DateTimeOffset.UtcNow;
+        var active = new (string Thread, string? Turn, bool Running, string? Status)[] { ("native", "turn", true, "inProgress") };
+        desktop.ObserveDesktopTurns(observedAt, active);
+        desktop.ObserveDesktopTurns(observedAt.AddSeconds(2), active);
+        using (var document = JsonDocument.Parse(JsonSerializer.Serialize(new { at = observedAt.AddSeconds(2), data = new
+        {
+            kind = "native_token_usage", thread = "native", turn = "turn", last = new { totalTokens = 100 }
+        } }))) desktop.Apply("fixture-relay", document.RootElement);
+        Check(desktop.Snapshot(observedAt.AddSeconds(2)).Single().Turns.Single() is { Running: true, Partial: true },
+            "A relay record without turn timing cannot replace an active desktop observation.");
+        desktop.ObserveDesktopTurns(observedAt.AddSeconds(6), null);
+        Check(desktop.Snapshot(observedAt.AddSeconds(7), new HashSet<string>()).Single().Turns.Single() is
+            { Running: false, Partial: true, ElapsedMs: 2000, FirstTextMs: null, TotalTokens: null },
+            "A disconnected desktop observation ends at its last measured activity without inventing request timing or usage.");
+        using (var document = JsonDocument.Parse(JsonSerializer.Serialize(new { at = observedAt, data = new
+        {
+            kind = "native_protocol", thread = "native", turn = "turn", method = "turn/started"
+        } }))) desktop.Apply("fixture-relay", document.RootElement);
+        Check(desktop.Snapshot(observedAt, new HashSet<string>()).Single().Turns.Single().Partial &&
+            desktop.Snapshot(observedAt, new HashSet<string> { "fixture-relay" }).Single().Turns.Single() is { Partial: false, Running: true },
+            "The ready detailed capture replaces only its matching desktop turn without counting it twice.");
         var statistics = Fixture(); var chats = statistics.Snapshot(DateTimeOffset.UtcNow);
         var chat = chats.Single(c => c.Id == "chat-a"); var turn = chat.Turns.Single(t => t.Id == "turn-a");
         Check(turn.Effort == "high" && turn.Tier == "priority" && turn.ReturnedTier == "default" &&
             turn.Model == "gpt-6.1-sol" && turn.ReturnedModel == "gpt-6.1-sol", "Turn metadata follows the exact RPC and preserves both request and response tiers.");
+        Check(chats.Single(c => c.Id == "chat-b").Turns.Single() is { Effort: "ultra", WireEffort: "xhigh", Tier: "ultrafast" },
+            "The native turn effort remains separate from the provider wire effort and requested speed.");
         Check(Math.Abs(turn.ElapsedMs - 10000) < .1 && Math.Abs(turn.Shares.Total - 10000) < .1, "Partition covers the observed turn exactly.");
         Check(Math.Abs(turn.Shares.Tools - 4000) < .1 && Math.Abs(turn.Shares.Approval - 1000) < .1, "Overlapping tools and approval are not double counted.");
         Check(Math.Abs(turn.Shares.Model - 2400) < .1 && Math.Abs(turn.Shares.Other - 2600) < .1, "Request/other shares use dispatch spans and exclusive priorities.");
-        Check(turn.Input == 100 && turn.Output == 20 && turn.Cached == 80, "Repeated cumulative token notifications do not duplicate tokens.");
+        Check(turn.Input == 100 && turn.Output == 20 && turn.Cached == 80 && turn.TotalTokens == 120,
+            "Repeated cumulative notifications and cached input do not duplicate tokens.");
+        Check(chat.Turns.Single(t => t.Id == "turn-retry").TotalTokens == null, "An unobserved turn total remains unavailable.");
+        var tokenStatistics = new DiagnosticStatistics();
+        var tokenEpoch = DateTimeOffset.UtcNow;
+        void Usage(int ms, string id, object last, long totalTokens)
+        {
+            var data = new { kind = "native_token_usage", thread = "tokens", turn = id, last, total = new { totalTokens } };
+            using var document = JsonDocument.Parse(JsonSerializer.Serialize(new { at = tokenEpoch.AddMilliseconds(ms), data }));
+            tokenStatistics.Apply("tokens", document.RootElement);
+        }
+        Usage(0, "first", new { totalTokens = 0L }, 0);
+        Usage(1, "second", new { inputTokens = 2500L, outputTokens = 500L, totalTokens = 3000L }, 3000);
+        Usage(2, "second", new { inputTokens = 60L, outputTokens = 10L }, 3070);
+        Usage(3, "third", new { inputTokens = 30L, outputTokens = 10L, totalTokens = 40L }, 3110);
+        Usage(4, "partial", new { inputTokens = 12L }, 3122);
+        Usage(5, "zero-output", new { inputTokens = 40L, outputTokens = 0L }, 3162);
+        var tokenTurns = tokenStatistics.Snapshot(tokenEpoch.AddSeconds(1)).Single().Turns.ToDictionary(t => t.Id);
+        Check(tokenTurns["first"].TotalTokens == 0 && tokenTurns["second"].TotalTokens == 3070 && tokenTurns["third"].TotalTokens == 40,
+            "Turn totals add the individual calls, keep measured zero, and exclude earlier turns from the cumulative thread total.");
+        Check(tokenTurns["first"] is { Input: null, Output: null } &&
+            tokenTurns["second"] is { Input: 2560, Output: 510, Cached: null } &&
+            tokenTurns["partial"] is { Input: 12, Output: null, TotalTokens: null } &&
+            tokenTurns["zero-output"] is { Input: 40, Output: 0, TotalTokens: 40 },
+            "Each token count preserves the difference between measured zero and missing usage.");
+        Check(turn.AverageOutputTps(turn.ElapsedMs) == 2 && turn.AverageOutputTps(0) == null &&
+            tokenTurns["partial"].AverageOutputTps(1000) == null && tokenTurns["zero-output"].AverageOutputTps(1000) == 0,
+            "Average TPS uses observed output and the full elapsed time, keeping measured zero distinct from missing usage.");
         Check(Math.Abs(turn.Llm.Single().TtftMs!.Value - 250) < .1 && turn.Llm.Single().StreamTpsApprox.HasValue, "Arrival timing excludes downstream forwarding delay and a unique native usage receipt completes the call metric.");
         Check(turn.FirstTextMs is double firstText && Math.Abs(firstText - 950) < .1, "The turn TTFT rail starts at the turn, not the request.");
         Check(turn.Timeline.Select(p => p.Phase).SequenceEqual(new[]

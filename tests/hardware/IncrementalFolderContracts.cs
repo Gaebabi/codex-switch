@@ -32,6 +32,19 @@ internal static class IncrementalFolderContracts
         long Total() => FolderUsage.Scan(preferences, CancellationToken.None, cache: cache)[root].Sum(r => r.Bytes!.Value);
         try
         {
+            var sliced = new FolderUsage.Cache { DirectoriesPerSlice = 1 };
+            var oneFolder = new[] { new DrivePreference { Root = root, Folders = new[] { preferences[0].Folders![0] } } };
+            FolderReading ReadSlice() => FolderUsage.Scan(oneFolder, CancellationToken.None, cache: sliced)[root].Single();
+            Assert(ReadSlice().State == FolderState.Scanning && sliced.RootReads == 1);
+            var betweenSlices = Path.Combine(first, "between-slices.bin");
+            File.WriteAllBytes(betweenSlices, new byte[8192]);
+            sliced.Invalidate(first);
+            FolderReading updated = ReadSlice();
+            for (var attempt = 0; updated.State == FolderState.Scanning && attempt < 6; attempt++) updated = ReadSlice();
+            check("A change to a directory already measured in a slice updates the same job without reopening the root", () =>
+                Assert(updated.State == FolderState.Available && updated.Bytes == FolderUsage.MeasureFolder(first, CancellationToken.None).Bytes &&
+                    sliced.RootReads == 1 && sliced.DirectoryReads == 4));
+            File.Delete(betweenSlices);
             var time = TimeSpan.Zero;
             var budget = new FolderScanBudget(() => time, (delay, _) => time += delay);
             var limited = new FolderUsage.Cache(budget);
@@ -40,12 +53,12 @@ internal static class IncrementalFolderContracts
             FolderUsage.Scan(preferences, CancellationToken.None, cache: limited);
             check("Production directory/root queries use the budget while unchanged cache hits use no query or wait", () =>
                 Assert(queries > 0 && budget.Queries == queries && spent == time && spent >= TimeSpan.FromSeconds((queries - 1.0) / FolderScanBudget.QueriesPerSecond)));
-            var before = Total(); var reads = cache.DirectoryReads; var roots = cache.RootReads;
+            var before = Total(); var reads = cache.DirectoryReads; var roots = cache.RootReads; var visits = cache.DirectoryVisits;
             check("Unchanged folder snapshots perform no repeated directory enumeration", () =>
             { Assert(Total() == before && cache.DirectoryReads == reads && cache.RootReads == roots); });
             File.WriteAllBytes(payload, new byte[131072]); cache.Invalidate(leaf);
-            check("A changed leaf rereads only that directory and preserves unchanged subtrees", () =>
-            { Assert(Total() == before + 65536 && cache.DirectoryReads == reads + 1 && cache.RootReads == roots + 1); });
+            check("A changed leaf rereads only that directory without visiting cached siblings or ancestors", () =>
+            { Assert(Total() == before + 65536 && cache.DirectoryReads == reads + 1 && cache.RootReads == roots + 1 && cache.DirectoryVisits == visits + 1); });
             if (!CreateHardLinkW(Path.Combine(second, "shared.bin"), payload, IntPtr.Zero)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             cache.Invalidate(second); before = Total();
             File.WriteAllBytes(Path.Combine(second, "shared.bin"), new byte[196608]); cache.Invalidate(second);

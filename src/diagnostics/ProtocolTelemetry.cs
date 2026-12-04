@@ -72,9 +72,13 @@ internal sealed class ProtocolTelemetry(Action<object> emit)
             }
             // Suppress output deltas here: their content and high volume are irrelevant to RPC timings.
             if (method?.EndsWith("/delta", StringComparison.Ordinal) == true) return;
+            var collaboration = Object(parameters, "collaborationMode");
+            var effort = method == "turn/start" && collaboration.ValueKind == JsonValueKind.Object
+                ? Text(Object(collaboration, "settings"), "reasoning_effort")
+                : Text(parameters, "effort") ?? Text(parameters, "reasoningEffort") ?? Text(Object(parameters, "config"), "model_reasoning_effort");
             emit(new { kind = "native_protocol", sequence = Interlocked.Increment(ref _sequence), direction, method = resolvedMethod, rpcId, thread, turn, itemId,
                 itemType = kind, tool = Text(item, "tool") ?? Text(item, "name"), status,
-                model = Text(parameters, "model") ?? Text(result, "model"), effort = Text(parameters, "effort") ?? Text(parameters, "reasoningEffort") ?? Text(Object(parameters, "config"), "model_reasoning_effort"),
+                model = Text(parameters, "model") ?? Text(result, "model"), effort,
                 serviceTier = Text(parameters, "serviceTier") ?? Text(Object(parameters, "config"), "service_tier"),
                 rpcMs, itemMs, turnMs, failed = root.TryGetProperty("error", out _) });
         }
