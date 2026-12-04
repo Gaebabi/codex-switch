@@ -85,7 +85,11 @@ internal static partial class FolderUsage
     }
     private static FolderReading Read(string root, FolderPreference folder, CancellationToken cancellation, Cache cache, Action measuring)
     {
-        if (!OperatingSystem.IsWindows()) return new(folder.Path, folder.Color, null, FolderState.Unsupported);
+        if (!OperatingSystem.IsWindows())
+        {
+            cache.Finish(folder.Path);
+            return new(folder.Path, folder.Color, null, FolderState.Unsupported);
+        }
         cancellation.ThrowIfCancellationRequested();
         var work = cache.Pending(folder.Path);
         if (work == null || cache.NeedsRootCheck(folder.Path))
@@ -129,6 +133,7 @@ internal static partial class FolderUsage
             var path = work.Pending.Pop();
             if (!DriveMonitor.RootComparer.Equals(path, folder.Path) && !cache.KnownDirectory(path)) continue;
             if (!work.Seen.Add(path)) continue;
+            cache.Visit();
             try
             {
                 var native = cache.NeedsRead(path);
@@ -137,20 +142,23 @@ internal static partial class FolderUsage
                 foreach (var entry in entries)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) { work.Skipped++; continue; }
-                    if ((entry.Attributes & FileAttributes.Directory) != 0) work.Pending.Push(entry.Path);
-                    else if (entry.Failed) { work.Skipped++; work.Partial = true; }
+                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    if ((entry.Attributes & FileAttributes.Directory) != 0)
+                    {
+                        if (!work.Incremental || cache.NeedsRead(entry.Path)) work.Pending.Push(entry.Path);
+                    }
                 }
                 if (native) processed++;
             }
             catch (OperationCanceledException) { work.Seen.Remove(path); work.Pending.Push(path); throw; }
-            catch (IOException) { cache.FailDirectory(path); work.Skipped++; work.Partial = true; processed++; }
-            catch (UnauthorizedAccessException) { cache.FailDirectory(path); work.Skipped++; work.Partial = true; processed++; }
+            catch (IOException) { cache.FailDirectory(path); processed++; }
+            catch (UnauthorizedAccessException) { cache.FailDirectory(path); processed++; }
         }
         var finished = work.Pending.Count == 0 && !work.Invalidated;
         if (finished) cache.Finish(folder.Path);
+        var issues = cache.Issues(folder.Path);
         return new(folder.Path, folder.Color, cache.Bytes(folder.Path),
-            !finished ? FolderState.Scanning : work.Partial ? FolderState.Partial : FolderState.Available, work.Skipped, DateTimeOffset.UtcNow);
+            !finished ? FolderState.Scanning : issues.Partial ? FolderState.Partial : FolderState.Available, issues.Skipped, DateTimeOffset.UtcNow);
         FolderReading Failed(FolderState state)
         {
             cache.Reset(folder.Path); cache.Finish(folder.Path);
