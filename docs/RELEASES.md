@@ -1,5 +1,9 @@
 # Binary releases
 
+## 1.45.13
+
+The Windows desktop backend now opens branches and attached side chats that reference their source history, including compressed records. It keeps ordinary native forks subscribed and accepts the reviewed Codex CLI 0.177.3. This release also includes the Diagnostic Relay and folder measurement work from 1.45.12. [Changes and verification](development/RELEASE_1_45_13.md)
+
 ## 1.45.12
 
 Windows Diagnostic Relay groups captured chats by saved projects, places subagents under their recorded parent, and shows model, reasoning effort, speed, and per-turn token counts. The inspector keeps the turn layout stable as the timer and average TPS update, and reads active sources beyond the previous sixteen-file limit. Folder measurement continues without a pause between work slices and adds a direct command for allocated-size checks. [Changes and verification](development/RELEASE_1_45_12.md)

@@ -14,12 +14,13 @@ frameworks={value['name']:value['version'] for value in data.get('includedFramew
 expected={'Microsoft.NETCore.App':args.runtime}
 if args.rid.startswith('win'):expected['Microsoft.WindowsDesktop.App']=args.runtime
 if data['tfm']!='net10.0' or frameworks!=expected:raise SystemExit('Package does not contain the reviewed self-contained runtime')
-names=['CodexSwitch.dll','CodexSwitch.deps.json','System.Private.CoreLib.dll']+(['CodexSwitch.exe','coreclr.dll','hostfxr.dll'] if args.rid.startswith('win') else
+names=['CodexSwitch.dll','ZstdSharp.dll','CodexSwitch.deps.json','System.Private.CoreLib.dll']+(['CodexSwitch.exe','coreclr.dll','hostfxr.dll'] if args.rid.startswith('win') else
     ['CodexSwitch','libcoreclr.so','libhostfxr.so'] if args.rid.startswith('linux') else ['CodexSwitch','libcoreclr.dylib','libhostfxr.dylib'])
 if any(not(root/name).is_file() for name in names):raise SystemExit('Incomplete self-contained package')
 if args.rid.startswith('win'):
+    if not (root/'licenses/ZstdSharp.LICENSE.txt').is_file():raise SystemExit('Missing ZstdSharp license')
     backend=root/'backend'
-    backend_names=['CodexSwitch.Backend.exe','CodexSwitch.Backend.dll','CodexSwitch.Backend.deps.json','CodexSwitch.Backend.runtimeconfig.json','System.Private.CoreLib.dll','coreclr.dll','hostfxr.dll']
+    backend_names=['ZstdSharp.dll','licenses/ZstdSharp.LICENSE.txt','CodexSwitch.Backend.exe','CodexSwitch.Backend.dll','CodexSwitch.Backend.deps.json','CodexSwitch.Backend.runtimeconfig.json','System.Private.CoreLib.dll','coreclr.dll','hostfxr.dll']
     if any(not (backend/name).is_file() for name in backend_names):raise SystemExit('The Windows desktop backend package is incomplete')
     if (backend/'CodexSwitch.Backend.json').exists():raise SystemExit('An owner backend configuration must never be packaged')
     backend_runtime=json.loads((backend/'CodexSwitch.Backend.runtimeconfig.json').read_text(encoding='utf-8'))['runtimeOptions']

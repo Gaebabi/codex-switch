@@ -14,12 +14,13 @@ internal static class DesktopBackendCatalog
     internal const string FileName = "desktop-backend-catalog.json";
     internal const string ObservedFileName = "desktop-backend-observed.json";
     internal const string ReviewedClientVersion = "0.167.0-alpha.4.1";
+    internal const string PaginatedClientVersion = "0.177.3";
     internal static void RequireCompatibleClient(JsonElement? initialization)
     {
         var agent = initialization is JsonElement hello ? JsonValue.String(hello, "userAgent") : null;
         var version = Regex.Match(agent ?? "", @"(?<=/)\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?(?=\s|$)").Value;
-        if (version != ReviewedClientVersion)
-            throw new InvalidDataException("Live desktop models require the reviewed native Codex CLI " + ReviewedClientVersion + ". The existing configuration and catalog were preserved.");
+        if (version != ReviewedClientVersion && version != PaginatedClientVersion)
+            throw new InvalidDataException("Live desktop models require the reviewed native Codex CLI " + ReviewedClientVersion + " or " + PaginatedClientVersion + ". The existing configuration and catalog were preserved.");
     }
     internal static string Revision(ModelProviderSettings settings) => SecureFiles.Hash(new JsonObject
     { ["models"] = ModelRouting.Catalog(settings), ["nativeContext"] = settings.NativeContext?.Configuration() }.ToJsonString());

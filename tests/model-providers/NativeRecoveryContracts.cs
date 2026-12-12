@@ -228,28 +228,73 @@ internal static class NativeRecoveryContracts
         File.WriteAllText(child, Meta(new { thread_id = parent, end_byte_offset = Encoding.UTF8.GetByteCount(prefix) }));
         var found = NativeHistoryRecovery.ReadLatest(home, child, session, CancellationToken.None);
         check("Recovery follows the exact segmented history and excludes records after its boundary", found.Tokens.SequenceEqual(new[] { token }));
-        var large = Path.Combine(sessions, "rollout-large-" + session + ".jsonl");
-        var padding = Encoding.UTF8.GetBytes("{\"type\":\"event_msg\",\"payload\":{\"text\":\"한글" + new string('x', 256 * 1024) + "\"}}\n");
-        long largeBound;
-        using (var stream = File.Create(large))
+        var forkId = Guid.NewGuid().ToString();
+        var forkPath = Path.Combine(sessions, "rollout-" + forkId + ".jsonl");
+        void Fork(string source, string segment, long end, string account = "fictional-recovery-account") =>
+            File.WriteAllText(forkPath, JsonSerializer.Serialize(new { type = "session_meta", payload = new { id = forkId, forked_from_id = source,
+                model_provider = "openai", creator_account_id = account, history_base = new { thread_id = segment, end_byte_offset = end } } }) + "\n");
+        bool RefusedFork()
         {
-            stream.Write(Encoding.UTF8.GetBytes(Meta()));
-            while (stream.Position <= 512L * 1024 * 1024) stream.Write(padding);
-            stream.Write(Encoding.UTF8.GetBytes(Compact(token)));
-            largeBound = stream.Position;
+            try { NativeHistoryRecovery.ReadLatest(home, forkPath, forkId, CancellationToken.None); return false; }
+            catch (InvalidDataException) { return true; }
         }
-        check("A long native segment still exposes its latest checkpoint", NativeHistoryRecovery.ReadLatest(home, large, session, CancellationToken.None).Tokens.SequenceEqual(new[] { token }));
-        File.AppendAllText(large, Compact("outside-large-parent-bound"));
-        var largeChild = Path.Combine(sessions, "rollout-large-child-" + session + "_" + Guid.NewGuid() + ".jsonl");
-        File.WriteAllText(largeChild, Meta(new { thread_id = session, end_byte_offset = largeBound }));
-        check("A large parent uses its exact byte boundary instead of its later tail", NativeHistoryRecovery.ReadLatest(home, largeChild, session, CancellationToken.None).Tokens.SequenceEqual(new[] { token }));
-        File.WriteAllText(largeChild, Meta(new { thread_id = session, end_byte_offset = new FileInfo(large).Length + 1 }));
-        var invalidLargeBound = false;
-        try { NativeHistoryRecovery.ReadLatest(home, largeChild, session, CancellationToken.None); }
-        catch (InvalidDataException) { invalidLargeBound = true; }
-        check("A parent boundary past end of file still fails closed", invalidLargeBound);
-        File.Delete(largeChild);
-        File.Delete(large);
+        var plain = Path.Combine(sessions, "rollout-" + session + ".jsonl");
+        File.WriteAllText(plain, prefix + Compact("outside"));
+        Fork(session, session, Encoding.UTF8.GetByteCount(prefix));
+        check("Attached chat follows its original thread without consuming later turns",
+            NativeHistoryRecovery.ReadLatest(home, forkPath, forkId, CancellationToken.None).Tokens.SequenceEqual(new[] { token }));
+        using (var compressor = new ZstdSharp.Compressor())
+        {
+            var compressed = compressor.Wrap(File.ReadAllBytes(file)).ToArray();
+            File.WriteAllBytes(file + ".zst", compressed);
+            Fork(session, parent, Encoding.UTF8.GetByteCount(prefix));
+            check("Duplicate source segments are ambiguous", RefusedFork());
+            File.Delete(file);
+            check("Fork resolves the bounded compressed segment under the source owner",
+                NativeHistoryRecovery.ReadLatest(home, forkPath, forkId, CancellationToken.None).Tokens.SequenceEqual(new[] { token }));
+            check("Native logical path resolves a sealed segment without creating a plain copy",
+                NativeHistoryRecovery.ReadLatest(home, file, session, CancellationToken.None).Tokens.Length == 0 &&
+                !File.Exists(file) && File.ReadAllBytes(file + ".zst").SequenceEqual(compressed));
+            Fork(session, parent, Encoding.UTF8.GetByteCount(prefix) - 1);
+            check("Compressed boundary inside a record is refused", RefusedFork());
+            Fork(session, parent, long.MaxValue);
+            check("Compressed boundary beyond EOF is refused", RefusedFork());
+            Fork(session, parent, Encoding.UTF8.GetByteCount(prefix), "another-account");
+            check("Fork cannot cross accounts", RefusedFork());
+            Fork(Guid.NewGuid().ToString(), parent, Encoding.UTF8.GetByteCount(prefix));
+            check("Unrelated segment owner is refused", RefusedFork());
+            File.Delete(file + ".zst");
+            File.WriteAllText(file, prefix + Compact("later-outside-history-bound"));
+        }
+        File.Delete(plain);
+        File.Delete(forkPath);
+        var scratch = Directory.CreateTempSubdirectory("codex-switch-large-");
+        try
+        {
+            var largeHome = scratch.FullName;
+            var largeSessions = Directory.CreateDirectory(Path.Combine(largeHome, "sessions")).FullName;
+            var large = Path.Combine(largeSessions, "rollout-large-" + session + ".jsonl");
+            var padding = Encoding.UTF8.GetBytes("{\"type\":\"event_msg\",\"payload\":{\"text\":\"한글" + new string('x', 256 * 1024) + "\"}}\n");
+            long largeBound;
+            using (var stream = File.Create(large))
+            {
+                stream.Write(Encoding.UTF8.GetBytes(Meta()));
+                while (stream.Position <= 512L * 1024 * 1024) stream.Write(padding);
+                stream.Write(Encoding.UTF8.GetBytes(Compact(token)));
+                largeBound = stream.Position;
+            }
+            check("A long native segment still exposes its latest checkpoint", NativeHistoryRecovery.ReadLatest(largeHome, large, session, CancellationToken.None).Tokens.SequenceEqual(new[] { token }));
+            File.AppendAllText(large, Compact("outside-large-parent-bound"));
+            var largeChild = Path.Combine(largeSessions, "rollout-large-child-" + session + "_" + Guid.NewGuid() + ".jsonl");
+            File.WriteAllText(largeChild, Meta(new { thread_id = session, end_byte_offset = largeBound }));
+            check("A large parent uses its exact byte boundary instead of its later tail", NativeHistoryRecovery.ReadLatest(largeHome, largeChild, session, CancellationToken.None).Tokens.SequenceEqual(new[] { token }));
+            File.WriteAllText(largeChild, Meta(new { thread_id = session, end_byte_offset = new FileInfo(large).Length + 1 }));
+            var invalidLargeBound = false;
+            try { NativeHistoryRecovery.ReadLatest(largeHome, largeChild, session, CancellationToken.None); }
+            catch (InvalidDataException) { invalidLargeBound = true; }
+            check("A parent boundary past end of file still fails closed", invalidLargeBound);
+        }
+        finally { scratch.Delete(true); }
         File.AppendAllText(child, Compact("real-native-compaction"));
         check("A newer native checkpoint makes recovery idempotent without editing old history", NativeHistoryRecovery.ReadLatest(home, child, session, CancellationToken.None).Tokens.Length == 0);
         var foreignRecord = JsonSerializer.Serialize(new { type = "response_item", payload = foreign.RootElement }) + "\n";

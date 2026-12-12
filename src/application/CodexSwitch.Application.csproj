@@ -4,6 +4,8 @@
     <Nullable>enable</Nullable><ImplicitUsings>disable</ImplicitUsings><DebugType>none</DebugType>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="ZstdSharp.Port" Version="0.9.1" />
+    <None Include="../../licenses/ZstdSharp.LICENSE.txt" Link="licenses/ZstdSharp.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="CodexSwitch.Backend" />
     <EmbeddedResource Include="../../resources/CodexFallbackInstructions.md" LogicalName="CodexAccountDesk.CodexFallbackInstructions.md" />
     <None Include="../../licenses/OpenAI-Codex.LICENSE.txt" Link="licenses/OpenAI-Codex.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

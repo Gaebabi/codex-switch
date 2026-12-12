@@ -316,9 +316,14 @@ internal sealed class DesktopBackendHost : IAsyncDisposable
             if (method == "thread/resume" && thread != null && selected != null && !ModelRouting.Owned(selected))
                 await RecoverAsync(thread, selected).ConfigureAwait(false);
             var result = await RequestAsync(method, parameters).ConfigureAwait(false);
-            Remember(result, selected, revision);
-            if (method == "thread/fork" && selected != null && !ModelRouting.Owned(selected) && result?["thread"]?["id"]?.GetValue<string>() is string fork)
+            // A native fork already has its own subscription, settings and attachment.
+            // Only unload it for an actual custom-to-native history handoff.
+            if (method == "thread/fork" && selected != null && !ModelRouting.Owned(selected) &&
+                result?["thread"]?["id"]?.GetValue<string>() is string fork &&
+                (await FindRecoveryAsync(fork, selected).ConfigureAwait(false)).Count != 0)
                 await EnsureRouteAsync(fork, selected, null).ConfigureAwait(false);
+            else
+                Remember(result, selected, revision);
             return result;
         }
         if (method == "turn/start" && thread != null)
@@ -379,9 +384,14 @@ internal sealed class DesktopBackendHost : IAsyncDisposable
         var identity = NativeHistoryRecovery.ReadIdentity(_config.Home);
         return authorization == "Bearer " + identity.Token && (identity.ApiKey || account == identity.AccountId) ? identity : null;
     }
+    // Scanning a sealed rollout can take seconds. Keep the per-thread gate, but
+    // release the JSON-RPC reader so other conversations can continue normally.
+    private Task<IReadOnlyList<NativeHistoryRecovery.Candidate>> FindRecoveryAsync(string thread, string model) =>
+        Task.Run(() => NativeHistoryRecovery.Find(_config.Home, _config.Directory, _stop.Token, thread, model), _stop.Token);
+
     private async Task RecoverAsync(string thread, string model)
     {
-        var candidates = NativeHistoryRecovery.Find(_config.Home, _config.Directory, _stop.Token, thread, model);
+        var candidates = await FindRecoveryAsync(thread, model).ConfigureAwait(false);
         if (candidates.Count == 0) return;
         await NativeHistoryRecovery.RecoverAsync(_config.NativeExecutable, _config.Home, _config.Directory,
             new ModelProviderStore(_config.Directory), Authenticate, _http, candidates, _stop.Token, model).ConfigureAwait(false);

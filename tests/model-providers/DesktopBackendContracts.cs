@@ -140,6 +140,34 @@ internal static class DesktopBackendContracts
             await using var contextManager = new ModelProviderManager(directory, (_, _) => null, codexHome: home);
             await DesktopBackendCatalog.PublishAsync(directory, store.Read(), cancellation);
             await ModelContextContracts.Run(rpc, contextManager, native, custom, alias, home, cancellation, check);
+            if (rpc.Initialization is JsonElement hello &&
+                hello.GetProperty("userAgent").GetString()!.Contains("/" + DesktopBackendCatalog.PaginatedClientVersion + " ", StringComparison.Ordinal))
+            {
+                var source = await rpc.RequestAsync("thread/start", new { historyMode = "paginated", model = "fixture-native", cwd = home,
+                    approvalPolicy = "never", sandbox = "read-only" }, cancellation);
+                thread = source.GetProperty("thread").GetProperty("id").GetString()!;
+                await Turn("fixture-native");
+                var children = new HashSet<string>();
+                foreach (var attached in new[] { false, true })
+                {
+                    var fork = await rpc.RequestAsync("thread/fork", new { threadId = thread, attachToSource = attached, excludeTurns = true }, cancellation);
+                    var child = fork.GetProperty("thread").GetProperty("id").GetString()!;
+                    await rpc.RequestAsync("mcpServerStatus/list", new { threadId = child }, cancellation);
+                    var turns = await rpc.RequestAsync("thread/turns/list", new { threadId = child, limit = 10 }, cancellation);
+                    var details = fork.GetProperty("thread");
+                    var origin = thread;
+                    check((attached ? "Side chat" : "Branch") + " preserves native lineage, attachment and visible history",
+                        child != origin && children.Add(child) && details.GetProperty("forkedFromId").GetString() == origin &&
+                        details.GetProperty("attachedToThreadId").GetString() == (attached ? origin : null) &&
+                        turns.GetProperty("data").GetArrayLength() == (attached ? 0 : 1));
+                    thread = child;
+                    await Turn("fixture-native");
+                    var updated = await rpc.RequestAsync("thread/turns/list", new { threadId = child, limit = 10 }, cancellation);
+                    check("New turn is visible in the " + (attached ? "side chat" : "branch"),
+                        updated.GetProperty("data").GetArrayLength() == (attached ? 1 : 2));
+                    thread = origin;
+                }
+            }
             await Models();
             var contextFinal = JsonNode.Parse(File.ReadAllText(Path.Combine(directory, DesktopBackendCatalog.ObservedFileName)))!;
             check("Context and compaction changes preserve both process identities and original authentication/configuration", pid == rpc.OwnedProcessId && contextFinal["nativePid"]!.GetValue<int>() == nativePid &&

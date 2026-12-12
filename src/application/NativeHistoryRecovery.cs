@@ -39,8 +39,8 @@ internal static class NativeHistoryRecovery
         var rows = NativeHistoryThreads.Read(home, onlyThread);
         var result = new List<Candidate>();
         var hasStore = File.Exists(Path.Combine(directory, "model-history.vault"));
-        GatewayIdentity? identity = hasStore ? ReadIdentity(home) : null;
-        GatewayHistoryStore? store = hasStore ? new GatewayHistoryStore(directory) : null;
+        GatewayIdentity? identity = hasStore && targetNativeModel == null ? ReadIdentity(home) : null;
+        GatewayHistoryStore? store = hasStore && targetNativeModel == null ? new GatewayHistoryStore(directory) : null;
         string[]? rollouts = null;
         foreach (var row in rows)
         {
@@ -51,8 +51,8 @@ internal static class NativeHistoryRecovery
             if (targetNativeModel == null && (store == null || !store.HasPortableConversation(GatewayHistoryStore.Conversation(id, identity!))))
             {
                 rollouts ??= new[] { Path.Combine(home, "sessions"), Path.Combine(home, "archived_sessions") }.Where(Directory.Exists)
-                    .SelectMany(root => Directory.EnumerateFiles(root, "*.jsonl", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })).ToArray();
-                if (!rollouts.Where(file => Path.GetFileName(file).Contains("-" + id, StringComparison.Ordinal))
+                    .SelectMany(root => Directory.EnumerateFiles(root, "*.jsonl*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })).ToArray();
+                if (!rollouts.Where(file => IsRollout(file) && Path.GetFileName(file).Contains("-" + id, StringComparison.Ordinal))
                     .Any(file => ContainsPortableReference(file, cancellation))) continue;
             }
             var checkpoint = ReadLatest(home, path, id, cancellation);
@@ -60,26 +60,42 @@ internal static class NativeHistoryRecovery
             identity ??= ReadIdentity(home);
             if (checkpoint.Account != identity.AccountId)
                 throw new InvalidDataException("A native history checkpoint belongs to a different OpenAI account. Restore that account before changing the connection.");
-            store ??= new GatewayHistoryStore(directory);
-            var conversation = GatewayHistoryStore.Conversation(id, identity);
-            foreach (var token in checkpoint.Tokens)
-                if (string.IsNullOrWhiteSpace(store.Read(token, conversation)?.Summary))
-                    throw new InvalidDataException("A native chat still requires an unavailable Switch history checkpoint. Restore its original model-history.vault before changing the connection.");
+            if (checkpoint.Tokens.Length > 0)
+            {
+                store ??= new GatewayHistoryStore(directory);
+                var conversation = GatewayHistoryStore.Conversation(id, identity);
+                foreach (var token in checkpoint.Tokens)
+                    if (string.IsNullOrWhiteSpace(store.Read(token, conversation)?.Summary))
+                        throw new InvalidDataException("A native chat still requires an unavailable Switch history checkpoint. Restore its original model-history.vault before changing the connection.");
+            }
             result.Add(new(id, model, path, checkpoint.Tokens, checkpoint.ForeignReasoning, checkpoint.ForeignItemIds));
         }
         return result;
     }
 
+    private static bool IsRollout(string path) => path.EndsWith(".jsonl", StringComparison.Ordinal) || path.EndsWith(".jsonl.zst", StringComparison.Ordinal);
+
+    // Codex stores logical .jsonl paths even after sealing a rollout as .jsonl.zst.
+    // All references and byte offsets are relative to the decompressed JSONL.
+    private static Stream OpenRollout(string path)
+    {
+        var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        if (!path.EndsWith(".zst", StringComparison.Ordinal)) return file;
+        try { return new ZstdSharp.DecompressionStream(file, leaveOpen: false); }
+        catch { file.Dispose(); throw; }
+    }
+
     private static bool ContainsPortableReference(string path, CancellationToken cancellation)
     {
         var marker = Encoding.UTF8.GetBytes(GatewayHistoryStore.Prefix);
-        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        var remaining = file.Length;
+        using var file = OpenRollout(path);
+        var remaining = file.CanSeek ? file.Length : long.MaxValue;
         var buffer = new byte[65536 + marker.Length]; var retained = 0;
         while (remaining > 0)
         {
             cancellation.ThrowIfCancellationRequested();
             var count = file.Read(buffer, retained, (int)Math.Min(65536, remaining));
+            if (count == 0 && !file.CanSeek) break;
             if (count == 0) throw new IOException("The history file changed during recovery preflight.");
             remaining -= count;
             var available = retained + count;
@@ -90,16 +106,23 @@ internal static class NativeHistoryRecovery
         return false;
     }
 
-    private static IEnumerable<ReadOnlyMemory<byte>> ReadSegmentRecords(FileStream file, long remaining, CancellationToken cancellation)
+    private static IEnumerable<ReadOnlyMemory<byte>> ReadSegmentRecords(Stream file, long? bound, CancellationToken cancellation)
     {
-        if (remaining == 0) throw new InvalidDataException("The native history segment is incomplete.");
+        var remaining = bound ?? (file.CanSeek ? file.Length : long.MaxValue);
+        if (remaining <= 0 || (file.CanSeek && remaining > file.Length))
+            throw new InvalidDataException("The native history segment boundary is invalid.");
         var buffer = new byte[64 * 1024];
         using var record = new MemoryStream();
         while (remaining > 0)
         {
             cancellation.ThrowIfCancellationRequested();
-            var count = (int)Math.Min(buffer.Length, remaining);
-            file.ReadExactly(buffer, 0, count);
+            var count = file.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
+            if (count == 0)
+            {
+                if (bound != null || file.CanSeek || remaining == long.MaxValue)
+                    throw new InvalidDataException("The native history segment boundary is invalid.");
+                break;
+            }
             remaining -= count;
             var start = 0;
             while (start < count)
@@ -144,22 +167,26 @@ internal static class NativeHistoryRecovery
                 if (path.StartsWith(location.Alias + Path.DirectorySeparatorChar, comparison))
                 { path = Path.Combine(location.Target, Path.GetRelativePath(location.Alias, path)); break; }
             var containingRoot = roots.FirstOrDefault(root => path.StartsWith(root + Path.DirectorySeparatorChar, comparison));
-            if (containingRoot == null ||
-                !Path.GetFileName(path).Contains("-" + thread, StringComparison.Ordinal) || Path.GetExtension(path) != ".jsonl" ||
-                (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 || !visited.Add(path) || visited.Count > 256)
+            if (containingRoot == null || !Guid.TryParseExact(thread, "D", out _) ||
+                !Path.GetFileName(path).Contains("-" + thread, StringComparison.Ordinal) || !IsRollout(path))
                 throw new InvalidDataException("The native history segment chain could not be verified.");
             for (var directory = Path.GetDirectoryName(path)!; !directory.Equals(containingRoot, comparison); directory = Path.GetDirectoryName(directory)!)
                 if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
                     throw new InvalidDataException("A native history segment crosses an unconfigured linked directory.");
-            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var length = bound ?? file.Length;
-            if (length < 0 || length > file.Length)
-                throw new InvalidDataException("The native history segment boundary is invalid.");
-            string? account = null, parent = null, model = null; long? parentBound = null; string[]? tokens = null;
+            var logical = path.EndsWith(".zst", StringComparison.Ordinal) ? path[..^4] : path;
+            if (File.Exists(logical + ".zst"))
+            {
+                if (File.Exists(logical)) throw new InvalidDataException("The native history segment has two representations.");
+                path = logical + ".zst";
+            }
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 || !visited.Add(path) || visited.Count > 256)
+                throw new InvalidDataException("The native history segment chain could not be verified.");
+            using var file = OpenRollout(path);
+            string? account = null, parent = null, fork = null, model = null; long? parentBound = null; string[]? tokens = null;
             var segmentReasoning = new HashSet<string>(StringComparer.Ordinal);
             var segmentItemIds = new HashSet<string>(StringComparer.Ordinal);
             var first = true;
-            foreach (var line in ReadSegmentRecords(file, length, cancellation))
+            foreach (var line in ReadSegmentRecords(file, bound, cancellation))
             {
                 StrictUtf8.GetCharCount(line.Span);
                 using var document = JsonDocument.Parse(line); var record = document.RootElement;
@@ -172,7 +199,17 @@ internal static class NativeHistoryRecovery
                     if (ownerRead && account != owner) throw new InvalidDataException("The native history segment account changed.");
                     owner = account; ownerRead = true;
                     if (payload.TryGetProperty("history_base", out var historyBase) && historyBase.ValueKind == JsonValueKind.Object)
-                    { parent = historyBase.GetProperty("thread_id").GetString(); parentBound = historyBase.GetProperty("end_byte_offset").GetInt64(); }
+                    {
+                        parent = historyBase.GetProperty("thread_id").GetString();
+                        parentBound = historyBase.GetProperty("end_byte_offset").GetInt64();
+                        if (!Guid.TryParseExact(parent, "D", out _) || parentBound <= 0)
+                            throw new InvalidDataException("The native history parent is invalid.");
+                        // A fork's first segment can refer to the source's root or a later segment.
+                        // Subsequent segments within the fork still belong to the fork itself.
+                        if (path.EndsWith("-" + thread + ".jsonl", StringComparison.Ordinal) ||
+                            path.EndsWith("-" + thread + ".jsonl.zst", StringComparison.Ordinal))
+                            fork = JsonValue.String(payload, "forked_from_id");
+                    }
                 }
                 if (type == "turn_context") model = JsonValue.String(payload, "model");
                 if (type == "response_item" && model?.StartsWith("cs_", StringComparison.Ordinal) == true && NativeReasoningHandoff.HasState(payload))
@@ -192,10 +229,17 @@ internal static class NativeHistoryRecovery
             foreignReasoning.UnionWith(segmentReasoning);
             foreignItemIds.UnionWith(segmentItemIds);
             if (tokens != null || parent == null) return (account, tokens ?? Array.Empty<string>(), foreignReasoning.OrderBy(value => value, StringComparer.Ordinal).ToArray(), foreignItemIds.OrderBy(value => value, StringComparer.Ordinal).ToArray());
-            if (!Guid.TryParse(parent, out _)) throw new InvalidDataException("The native history parent is invalid.");
+            if (fork != null)
+            {
+                if (!Guid.TryParseExact(fork, "D", out _) || fork == thread)
+                    throw new InvalidDataException("The native fork source is invalid.");
+                thread = fork;
+            }
             var suffix = parent == thread ? "-" + thread + ".jsonl" : "-" + thread + "_" + parent + ".jsonl";
-            var candidates = roots.Where(Directory.Exists).SelectMany(root => Directory.EnumerateFiles(root, "*" + suffix,
-                new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })).ToArray();
+            var candidates = roots.Where(Directory.Exists).SelectMany(root => Directory.EnumerateFiles(root, "*" + suffix + "*",
+                new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
+                .Where(file => file.EndsWith(suffix, StringComparison.Ordinal) || file.EndsWith(suffix + ".zst", StringComparison.Ordinal))
+                .Take(2).ToArray();
             if (candidates.Length != 1) throw new InvalidDataException("The original native history segment is missing or ambiguous.");
             path = candidates[0]; bound = parentBound;
         }
