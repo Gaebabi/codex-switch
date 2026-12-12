@@ -1,12 +1,14 @@
 # Native desktop model integration
 
+Paginated branches and attached side chats retain their native subscriptions. Recovery follows the declared fork source and segment, streams plain or Zstandard-compressed JSONL to the exact uncompressed byte boundary, and verifies owner, account and path containment. Missing or conflicting sources fail closed. Only a required provider handoff unloads a freshly forked native conversation.
+
 The Windows desktop backend combines the original native `model/list` response with the registered fixed custom aliases. OpenAI inference still goes directly from the original Codex engine to its configured OpenAI destination. The Switch window is an editor for registrations and visibility; neither native requests nor the desktop backend lifetime depends on that window staying open.
 
 This supersedes the separate-terminal-only restriction for the native picker. The old combined HTTP profile remains retired: never install a root `openai_base_url`, root provider, or root catalog override for this integration. The separate V2 terminal profile remains available as an independent legacy workflow.
 
 ## Components and installation
 
-The Windows package includes `backend/CodexSwitch.Backend.exe`. Configure it with `--configure <exact Switch data directory> <Codex home> <original Codex executable>`. Configuration requires the reviewed native CLI `0.167.0-alpha.4.1` and validates its generated catalog in a credential-free home before enabling integration. Stable `0.167.0` has a different native tool contract and is not interchangeable with this desktop build. Incompatible engines are refused before changing the catalog or protected settings. The exact original data directory matters for packaged-parent installations; do not substitute an empty default LocalAppData store.
+The Windows package includes `backend/CodexSwitch.Backend.exe`. Configure it with `--configure <exact Switch data directory> <Codex home> <original Codex executable>`. Configuration requires a reviewed native CLI (`0.167.0-alpha.4.1` or `0.177.3`) and validates its generated catalog in a credential-free home before enabling integration. Stable `0.167.0` has a different native tool contract and is not interchangeable with this desktop build. Incompatible engines are refused before changing the catalog or protected settings. The exact original data directory matters for packaged-parent installations; do not substitute an empty default LocalAppData store.
 
 The desktop's supported `CODEX_CLI_PATH` launch override selects the backend executable. Record and preserve any prior override when installing. One initial normal same-account Codex restart activates the new executable. Subsequent model registration, selection, visibility changes, deletion, and Switch window restarts require no Codex restart. Restore only the recorded owned launch override when uninstalling; preserve native configuration, authentication and chat files.
 
@@ -76,4 +78,4 @@ Native history preflight resolves the configured `sessions` and `archived_sessio
 
 Run the model-provider test executable with `--backend-only --codex <reviewed native CLI> --backend <published backend executable>`. Its disposable homes and fictional HTTP upstreams exercise the real app-server, combined pagination, native/custom routing in one conversation, visibility, addition/deletion, exact credential routing, process identity, editor shutdown independence and unchanged root configuration/authentication. Run the existing provider and native recovery suites after storage/history changes.
 
-These contracts are separate from installed native picker inspection, real provider inference, the one authorized owner installation, and public release. The current implementation is reviewed against native CLI `0.167.0-alpha.4.1`; a future native protocol change requires renewed compatibility validation, not a silent root HTTP fallback.
+These contracts are separate from installed native picker inspection, real provider inference, the one authorized owner installation, and public release. The reviewed native CLI versions are `0.167.0-alpha.4.1` and `0.177.3`; a future native protocol change requires renewed compatibility validation, not a silent root HTTP fallback.
